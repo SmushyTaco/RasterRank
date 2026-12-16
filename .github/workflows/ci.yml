@@ -55,6 +55,14 @@ jobs:
         with:
           path: .tools/packages
           key: codecs-${{ matrix.triplet }}-${{ hashFiles('native/vcpkg.json') }}
+      - name: Install NASM for libaom on Linux x64
+        if: matrix.triplet == 'x64-linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm
+      - name: Install NASM for libaom on Intel macOS
+        if: matrix.triplet == 'x64-osx'
+        run: brew install nasm
       - name: Prepare native dependencies
         shell: bash
         run: mkdir -p .tools/packages

@@ -7,6 +7,12 @@
     "libwebp",
     "libjxl",
     {
+      "name": "libyuv",
+      "features": [
+        "jpeg"
+      ]
+    },
+    {
       "name": "libavif",
       "features": [
         "aom"
