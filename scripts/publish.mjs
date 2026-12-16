@@ -15,8 +15,8 @@ if (publish) {
 const names = [...targets.map((t) => "rasterrank-" + t.os + "-" + t.arch), "rasterrank"];
 const pending = [];
 for (const name of names) {
-  const file = "release/" + name + "-" + pkg.version + ".tgz";
-  const entries = execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split("\n");
+  const file = "./release/" + name + "-" + pkg.version + ".tgz";
+  const entries = execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split(/\r?\n/);
   assert(!entries.includes("package/LOCAL_ONLY"));
   const manifest = JSON.parse(
     execFileSync("tar", ["-xOf", file, "package/package.json"], { encoding: "utf8" }),
