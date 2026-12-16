@@ -6,8 +6,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { rank, recompressJpeg, reconstructJpeg, UnsupportedImageError, verify } from "rasterrank";
-import { decodeNative } from "rasterrank/codecs";
+import {
+  rank,
+  recompressJpeg,
+  reconstructJpeg,
+  UnsupportedImageError,
+  verify,
+} from "@rasterrank/core";
+import { decodeNative } from "@rasterrank/core/codecs";
 const source = await readFile("tests/data/reference.jpg");
 const profile = await readFile("tests/data/srgb.icc");
 const opts = { maxPixels: 100000, timeoutMs: 60000, memoryBytes: 64 * 1024 * 1024, effort: "fast" };

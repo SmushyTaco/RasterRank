@@ -2,7 +2,7 @@
  * @packageDocumentation
  */
 import { defineConfig } from "astro/config";
-import rasterRank from "rasterrank/astro";
+import rasterRank from "@rasterrank/core/astro";
 export default defineConfig({
   output: "static",
   integrations: [rasterRank({ cache: true, effort: "maximum", exclude: ["**/logos/**"] })],

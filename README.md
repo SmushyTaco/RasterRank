@@ -6,10 +6,10 @@ RasterRank is a TypeScript ESM library and CLI for Node.js and Deno. It runs at 
 
 ## Getting started
 
-The source tree is ready for local development. Once the npm packages have been published, install with `npm install rasterrank` or `deno add npm:rasterrank`. Keep optional dependencies enabled for the platform-specific binary. For an unpublished checkout, use the source build below.
+The source tree is ready for local development. Once the npm packages have been published, install with `npm install @rasterrank/core` or `deno add npm:@rasterrank/core`. Keep optional dependencies enabled. The core package selects the matching native helper, such as `@rasterrank/win32-x64`. The installed command is `rasterrank`. For an unpublished checkout, use the source build below.
 
 ```ts
-import { optimize, rank, verify } from "rasterrank";
+import { optimize, rank, verify } from "@rasterrank/core";
 
 const winner = await optimize("shelf.png", { cache: true });
 console.log(winner.format, winner.size, winner.savingsPercentage);
@@ -63,7 +63,7 @@ SHA-256 cache keys include the source contents, format, implementation version, 
 RasterRank detects the sample representation before trying encoders. The same call works for stills and animations.
 
 ```ts
-import { rank } from "rasterrank";
+import { rank } from "@rasterrank/core";
 
 const results = await rank("gradient-16.png");
 for (const image of results) {
@@ -98,7 +98,7 @@ Binary32 can use binary16 when every value converts back exactly, including the 
 `getAvailableCodecs()` reports each built-in encoder's `supportedPrecisions`. Use `selectPrecisions` with decoded pixels to preview the exact trials before encoding. Encoding and decoding still have to succeed, including playback and color checks.
 
 ```ts
-import { nativeCodec, selectPrecisions } from "rasterrank";
+import { nativeCodec, selectPrecisions } from "@rasterrank/core";
 
 const codec = await nativeCodec("avif");
 const image = {
@@ -128,7 +128,7 @@ For supported 8-bit JPEGs, RasterRank also asks libjxl to compress the original 
 Use the standalone functions to archive and restore JPEGs independently of the size competition.
 
 ```ts
-import { recompressJpeg, reconstructJpeg } from "rasterrank";
+import { recompressJpeg, reconstructJpeg } from "@rasterrank/core";
 import { writeFile } from "node:fs/promises";
 
 const archive = await recompressJpeg("photo.jpg");
@@ -149,7 +149,7 @@ Reversible files retain the original metadata, potentially including location in
 JPEG and GIF can win in their original form. The PNG encoder produces APNG for animated sources. Use `"apng"` to request only animated PNG. Results use the `.apng` extension and `image/apng` MIME type. The source signature determines the format, including APNG stored under a `.png` name.
 
 ```ts
-import { rank, verify } from "rasterrank";
+import { rank, verify } from "@rasterrank/core";
 
 const results = await rank("demo.gif");
 for (const file of results.fallbacks()) {
@@ -170,12 +170,12 @@ An APNG with a distinct fallback poster can be re-encoded as APNG. Other built-i
 - The pixel budget covers the sum of all full canvases, including a separate poster. The native limit is 65,535 canvases. Increase `memoryLimitMB` as well as `maxPixels` for large animations.
 - Unsupported cases include HDR gain maps, non-finite float samples, mixed integer/float channels, non-RGB profiles, multi-picture JPEGs, GIF plain-text rendering, AVIF with unspecified loop counts, and JPEG XL timecodes. An incompatible source raises `UnsupportedImageError` in the single-file API. Directory builds copy recognized unsupported inputs unchanged. HTML builds leave their markup intact. Corrupt files and resource-limit errors fail the operation. SVG files are never transcoded.
 - The native helper isolates codec work in subprocesses with byte pipes, size checks and cancellation. The memory setting is an estimate, not an OS memory sandbox. Use an isolated build environment for untrusted uploads.
-- For custom formats implement `ImageCodec` from `rasterrank/codecs` using an `x-` name, a stable version, an encoder, an availability check and a decoder. Pass trusted implementations in `codecs`. An async generator can emit multiple trials. The built-in helper is required for source decoding.
+- For custom formats implement `ImageCodec` from `@rasterrank/core/codecs` using an `x-` name, a stable version, an encoder, an availability check and a decoder. Pass trusted implementations in `codecs`. An async generator can emit multiple trials. The built-in helper is required for source decoding.
 
 ## Directory and CLI
 
 ```ts
-import { optimizeDirectory, rankDirectory, formatReport } from "rasterrank";
+import { optimizeDirectory, rankDirectory, formatReport } from "@rasterrank/core";
 
 const options = {
   input: "images",
@@ -192,24 +192,24 @@ console.log(formatReport(analysis, "json"));
 Use separate input and output directories. Conversions retain the source suffix in batch names to distinguish `logo.jpg.webp` from `logo.png.webp`. Use a clean output directory when inputs or presets change. Include `outputMode: "compatible"` for browser fallbacks. `rankDirectory` defaults to all candidates. Reports distinguish the sum of per-image winners from total emitted bytes.
 
 ```sh
-npx rasterrank doctor
-npx rasterrank rank images --output variants --formats webp,avif,jxl
-npx rasterrank optimize images --output optimized --mode compatible --effort maximum
-npx rasterrank analyze images --report json
-npx rasterrank benchmark images --report markdown --summary
-npx rasterrank rank demo.gif --mode compatible --output variants
-npx rasterrank recompress-jpeg photo.jpg --output archives
-npx rasterrank reconstruct-jpeg archives/photo.jxl --output restored
-npx rasterrank cache clear --cache .rasterrank
+npx @rasterrank/core doctor
+npx @rasterrank/core rank images --output variants --formats webp,avif,jxl
+npx @rasterrank/core optimize images --output optimized --mode compatible --effort maximum
+npx @rasterrank/core analyze images --report json
+npx @rasterrank/core benchmark images --report markdown --summary
+npx @rasterrank/core rank demo.gif --mode compatible --output variants
+npx @rasterrank/core recompress-jpeg photo.jpg --output archives
+npx @rasterrank/core reconstruct-jpeg archives/photo.jxl --output restored
+npx @rasterrank/core cache clear --cache .rasterrank
 ```
 
-In a checkout, use `node dist/cli.js` in place of `npx rasterrank`. The analysis and benchmark commands skip asset writes. Cache writes require explicit opt-in. The summary flag appends Markdown to GITHUB_STEP_SUMMARY when available.
+In a checkout, use `node dist/cli.js` in place of `npx @rasterrank/core`. The analysis and benchmark commands skip asset writes. Cache writes require explicit opt-in. The summary flag appends Markdown to GITHUB_STEP_SUMMARY when available.
 
 ## Static site integrations
 
 ```ts
 import { defineConfig } from "astro/config";
-import rasterRank from "rasterrank/astro";
+import rasterRank from "@rasterrank/core/astro";
 
 export default defineConfig({
   output: "static",
@@ -217,7 +217,7 @@ export default defineConfig({
 });
 ```
 
-For Vite use `import rasterRank from "rasterrank/vite"` and include `rasterRank()` in `plugins`. For a custom build invoke `await optimizeHtml("dist", options)` from `rasterrank/html` after emitting assets. The `picture` helper accepts an ordered list of sources and an alt string.
+For Vite use `import rasterRank from "@rasterrank/core/vite"` and include `rasterRank()` in `plugins`. For a custom build invoke `await optimizeHtml("dist", options)` from `@rasterrank/core/html` after emitting assets. The `picture` helper accepts an ordered list of sources and an alt string.
 
 The plugins scan emitted HTML, reuse candidates by path and write content-hashed siblings. They keep original files for other links. The default `output: "compatible"` adds ordered picture sources and preserves img attributes. The `smallest` mode emits only the winner for clients known to support it. The `all` mode includes all verified alternatives. Style picture wrappers as needed for direct-child CSS selectors.
 

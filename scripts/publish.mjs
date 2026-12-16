@@ -4,18 +4,17 @@ import { readFileSync } from "node:fs";
 import { env } from "node:process";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-const targets = JSON.parse(readFileSync("scripts/platforms.json", "utf8"));
+import { nativeDependencies, packageStem, pkg, tarball } from "./packages.mjs";
 const publish = env.PUBLISH_RELEASE === "true";
 if (publish) {
   assert.equal(env.GITHUB_REF, "refs/tags/v" + pkg.version);
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
   assert.equal(env.GITHUB_REPOSITORY?.toLowerCase(), "smushytaco/rasterrank");
 }
-const names = [...targets.map((t) => "rasterrank-" + t.os + "-" + t.arch), "rasterrank"];
+const names = [...Object.keys(nativeDependencies), pkg.name];
 const pending = [];
 for (const name of names) {
-  const file = "./release/" + name + "-" + pkg.version + ".tgz";
+  const file = tarball(name);
   const entries = execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split(/\r?\n/);
   assert(!entries.includes("package/LOCAL_ONLY"));
   const manifest = JSON.parse(
@@ -24,16 +23,22 @@ for (const name of names) {
   assert.equal(manifest.name, name);
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.repository.url, pkg.repository.url);
-  if (name === "rasterrank") {
-    for (const candidate of names.slice(0, -1)) {
-      assert.equal(manifest.optionalDependencies[candidate], pkg.version);
-    }
+  assert.equal(manifest.publishConfig.access, "public");
+  if (name === pkg.name) {
+    assert.deepEqual(manifest.optionalDependencies, nativeDependencies);
+    assert.equal(manifest.bin.rasterrank, "dist/cli.js");
   } else {
     assert(entries.includes("package/licenses/libjxl.txt"));
-    assert(entries.some((path) => path.startsWith("package/bin/rasterrank-codec")));
+    const [os, arch] = name.split("/")[1].split("-");
+    assert.deepEqual(manifest.os, [os]);
+    assert.deepEqual(manifest.cpu, [arch]);
+    const exe = "bin/rasterrank-codec" + (os === "win32" ? ".exe" : "");
+    assert.equal(manifest.bin[packageStem(name)], exe);
+    assert(entries.includes("package/" + exe));
   }
   if (publish) {
-    const res = await fetch("https://registry.npmjs.org/" + name + "/" + pkg.version);
+    const registryName = name.replace("/", "%2f");
+    const res = await fetch("https://registry.npmjs.org/" + registryName + "/" + pkg.version);
     if (res.ok) {
       const old = await res.json();
       assert.equal(

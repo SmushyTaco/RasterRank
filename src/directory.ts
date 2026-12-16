@@ -215,7 +215,7 @@ export async function optimizeDirectory(options: DirectoryOptions): Promise<Repo
  * @returns Candidate measurements and emitted sizes.
  * @example
  * ```ts
- * import { rankDirectory } from "rasterrank";
+ * import { rankDirectory } from "@rasterrank/core";
  * const report = await rankDirectory({ input: "assets", output: "dist", dryRun: true });
  * console.log(report.bytesSaved);
  * ```

@@ -90,11 +90,11 @@ jobs:
           name: native-${{ matrix.triplet }}
           path: release/rasterrank-${{ matrix.os }}-${{ matrix.arch }}-*.tgz
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
       - if: matrix.triplet == 'x64-linux'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: core
-          path: release/rasterrank-[0-9]*.tgz
+          path: release/rasterrank-core-[0-9]*.tgz
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90

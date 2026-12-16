@@ -1,7 +1,7 @@
 /** Command-line example for the programmatic API.
  * @packageDocumentation
  */
-import { rank } from "rasterrank";
+import { rank } from "@rasterrank/core";
 import { argv } from "node:process";
 /** File supplied on the command line. */
 const filename = argv[2];

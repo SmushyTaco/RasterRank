@@ -3,7 +3,7 @@ import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { argv, env } from "node:process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { formatReport, rankDirectory } from "rasterrank";
+import { formatReport, rankDirectory } from "@rasterrank/core";
 import { png } from "../tests/fixtures.mjs";
 const tmp = await mkdtemp(join(tmpdir(), "rr-benchmark-"));
 try {

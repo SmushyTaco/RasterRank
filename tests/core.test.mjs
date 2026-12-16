@@ -18,8 +18,8 @@ import {
   rankDirectory,
   UnsupportedImageError,
   verify,
-} from "rasterrank";
-import { optimizeHtml, picture } from "rasterrank/html";
+} from "@rasterrank/core";
+import { optimizeHtml, picture } from "@rasterrank/core/html";
 import { png } from "./fixtures.mjs";
 
 /** Isolate transient files from the working tree. */

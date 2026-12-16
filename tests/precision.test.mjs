@@ -6,8 +6,8 @@ import { deflateSync } from "node:zlib";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { rank, verify } from "rasterrank";
-import { decodeNative, nativeCodec } from "rasterrank/codecs";
+import { rank, verify } from "@rasterrank/core";
+import { decodeNative, nativeCodec } from "@rasterrank/core/codecs";
 import { chunk } from "./fixtures.mjs";
 
 const limits = {

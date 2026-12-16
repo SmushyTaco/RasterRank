@@ -51,7 +51,7 @@ function executable(): string {
     const local = fileURLToPath(new URL(prefix + exe, import.meta.url));
     if (existsSync(local)) return local;
   }
-  const dependency = "rasterrank-" + platform + "-" + arch;
+  const dependency = "@rasterrank/" + platform + "-" + arch;
   try {
     return createRequire(import.meta.url).resolve(dependency + "/bin/" + exe);
   } catch {

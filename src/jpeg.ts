@@ -29,7 +29,7 @@ export async function reconstructJpeg(
  * @throws If the JPEG cannot be reversibly encoded.
  * @example
  * ```ts
- * import { recompressJpeg, reconstructJpeg } from "rasterrank";
+ * import { recompressJpeg, reconstructJpeg } from "@rasterrank/core";
  * const encoded = await recompressJpeg("photo.jpg");
  * const original = await reconstructJpeg(encoded);
  * ```

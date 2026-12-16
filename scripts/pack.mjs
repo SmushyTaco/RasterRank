@@ -8,21 +8,19 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { arch, argv, env, execPath, platform } from "node:process";
 import assert from "node:assert/strict";
-const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-const targets = JSON.parse(readFileSync("scripts/platforms.json", "utf8"));
+import { nativeDependencies, nativeName, packageStem, pkg, targets } from "./packages.mjs";
 const native = argv[2] === "native";
 const source = argv[2] === "core";
 assert(native || source, "Use native or core");
-const name = native ? "rasterrank-" + platform + "-" + arch : "rasterrank";
+const name = native ? nativeName(platform, arch) : pkg.name;
 mkdirSync("release", { recursive: true });
-const stage = mkdtempSync(resolve("release", name + "-stage-"));
+const stage = mkdtempSync(resolve("release", packageStem(name) + "-stage-"));
 try {
   const common = {
     name,
@@ -80,7 +78,7 @@ try {
     writeFileSync(
       join(stage, "README.md"),
       "# " + name +
-        "\n\nRasterRank native codec helper. Install rasterrank for the TypeScript API.\n\n" +
+        "\n\nRasterRank native codec helper. Install @rasterrank/core for the TypeScript API.\n\n" +
         versions,
     );
     manifest = {
@@ -88,7 +86,7 @@ try {
       os: [platform],
       cpu: [arch],
       ...(platform === "linux" ? { libc: ["glibc"] } : {}),
-      bin: { [name]: "bin/" + exe },
+      bin: { [packageStem(name)]: "bin/" + exe },
       description: "RasterRank native codec helper for " + platform + " " + arch,
     };
   } else {
@@ -97,10 +95,7 @@ try {
     cpSync("dist", join(stage, "dist"), { recursive: true });
     copyFileSync("README.md", join(stage, "README.md"));
     chmodSync(join(stage, "dist/cli.js"), 0o755);
-    const optionalDependencies = Object.fromEntries(
-      targets.map((t) => ["rasterrank-" + t.os + "-" + t.arch, pkg.version]),
-    );
-    manifest = { ...rest, optionalDependencies };
+    manifest = { ...rest, optionalDependencies: nativeDependencies };
   }
   writeFileSync(join(stage, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
   assert(env.npm_execpath, "Run using npm run pack:core or npm run pack:native");

@@ -6,8 +6,8 @@ import { join, resolve } from "node:path";
 
 import { build as buildVite } from "vite";
 import { build as buildAstro } from "astro";
-import astro from "rasterrank/astro";
-import vite from "rasterrank/vite";
+import astro from "@rasterrank/core/astro";
+import vite from "@rasterrank/core/vite";
 import { png } from "./fixtures.mjs";
 for (const name of ["astro", "vite"]) {
   test(name + " build emits a usable WebP fallback", async (t) => {

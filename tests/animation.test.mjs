@@ -6,9 +6,9 @@ import { deflateSync } from "node:zlib";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { rank, rankDirectory, UnsupportedImageError, verify } from "rasterrank";
-import { decodeNative } from "rasterrank/codecs";
-import { optimizeHtml } from "rasterrank/html";
+import { rank, rankDirectory, UnsupportedImageError, verify } from "@rasterrank/core";
+import { decodeNative } from "@rasterrank/core/codecs";
+import { optimizeHtml } from "@rasterrank/core/html";
 import { chunk } from "./fixtures.mjs";
 
 const limits = {

@@ -269,7 +269,7 @@ async function compete(
  * @throws When input decoding fails or the requested resource limits are exceeded.
  * @example
  * ```ts
- * import { rank } from "rasterrank";
+ * import { rank } from "@rasterrank/core";
  * const results = await rank("icon.png", { effort: "high" });
  * for (const image of results.fallbacks()) await image.save("public/images");
  * ```
@@ -350,7 +350,7 @@ export async function rank(input: ImageInput, options: Options = {}): Promise<Ra
  * @throws When input decoding fails or the requested resource limits are exceeded.
  * @example
  * ```ts
- * import { optimize } from "rasterrank";
+ * import { optimize } from "@rasterrank/core";
  * const best = await optimize("logo.png", { cache: true });
  * console.log(best.format, best.size);
  * await best.save("dist/images");

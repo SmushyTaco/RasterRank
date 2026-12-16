@@ -1,5 +1,5 @@
 {
-  "name": "rasterrank",
+  "name": "@rasterrank/core",
   "private": true,
   "version": "1.0.0",
   "description": "Rank verified lossless WebP, AVIF, JPEG XL and PNG encodings by file size.",
