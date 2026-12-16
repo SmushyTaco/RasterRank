@@ -1,6 +1,7 @@
 /** Detect image containers, enforce limits and compare decoded RGBA samples.
  * @packageDocumentation
  */
+import { compareSamples, sameColor } from "./precision.js";
 import { Buffer } from "node:buffer";
 import { open } from "node:fs/promises";
 import { decodeNative, UnsupportedImageError } from "./codecs.js";
@@ -121,8 +122,8 @@ export function compare(a: DecodedImage, b: DecodedImage): VerificationResult {
     return !!next && next.numerator === t.numerator && next.denominator === t.denominator;
   }));
   const loopCountMatches = a.animation?.plays === b.animation?.plays;
-  const colorSpaceMatches = a.icc ? !!b.icc && Buffer.from(a.icc).equals(b.icc) : !b.icc;
-  const posterMatches = a.poster ? !!b.poster && Buffer.from(a.poster).equals(b.poster) : !b.poster;
+  const colorSpaceMatches = sameColor(a, b);
+  const posterMatches = compareSamples(a, b, true).changedPixels === 0;
   const metadata = {
     posterMatches,
     frameCountMatches,
@@ -131,7 +132,7 @@ export function compare(a: DecodedImage, b: DecodedImage): VerificationResult {
     colorSpaceMatches,
     dimensionsMatch,
   };
-  if (!dimensionsMatch || !frameCountMatches || b.data.length !== a.data.length) {
+  if (!dimensionsMatch || !frameCountMatches) {
     return {
       identical: false,
       ...metadata,
@@ -139,17 +140,7 @@ export function compare(a: DecodedImage, b: DecodedImage): VerificationResult {
       changedPixels: null,
     };
   }
-  let changedPixels = 0, alphaMatches = true;
-  if (!Buffer.from(a.data.buffer, a.data.byteOffset, a.data.byteLength).equals(b.data)) {
-    for (let i = 0; i < a.data.length; i += 4) {
-      const alpha = a.data[i + 3] !== b.data[i + 3];
-      if (alpha) alphaMatches = false;
-      if (
-        alpha || a.data[i] !== b.data[i] || a.data[i + 1] !== b.data[i + 1] ||
-        a.data[i + 2] !== b.data[i + 2]
-      ) changedPixels++;
-    }
-  }
+  const { changedPixels, alphaMatches } = compareSamples(a, b);
   return {
     identical: changedPixels === 0 && posterMatches && timingMatches && loopCountMatches &&
       colorSpaceMatches,

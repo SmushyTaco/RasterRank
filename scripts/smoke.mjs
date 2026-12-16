@@ -17,7 +17,7 @@ try {
   const tar = (name) => resolve("release/" + name + "-" + pkg.version + ".tgz");
   writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}');
   writeFileSync(join(dir, "test.png"), png(33, 97, true));
-  for (const name of ["sequence.gif", "reference.jpg"]) {
+  for (const name of ["sequence.gif", "reference.jpg", "ref-12.jpg"]) {
     writeFileSync(join(dir, name), readFileSync(join("tests/data", name)));
   }
   exec([
@@ -35,6 +35,8 @@ try {
     "-e",
     `import {rank, recompressJpeg,reconstructJpeg} from 'rasterrank';
   import {readFileSync} from "node:fs";
+  const high=await rank("ref-12.jpg",{strict:true,effort:"fast",includeOriginal:false});
+  if(high.length!==3 || high.some(x=>x.bitDepth!==12))throw new Error("High-depth package verification failed");
   const jpeg=readFileSync("reference.jpg");
   if(!jpeg.equals(await reconstructJpeg(await recompressJpeg(jpeg))))throw new Error("JPEG mismatch");
   const r=await rank("sequence.gif",{strict:true,effort:"fast"});

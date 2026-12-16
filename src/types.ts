@@ -14,7 +14,7 @@ export type NativeFormat = typeof formats[number];
 export type ImageFormat = NativeFormat | "apng" | "gif" | "jpeg" | `x-${string}`;
 /** A local file name or its encoded bytes. */
 export type ImageInput = string | Uint8Array;
-/** Search budgets. Every setting is lossless. */
+/** Search budgets for precision selection and native encoder settings. Every setting is lossless. */
 export type Effort = "fast" | "balanced" | "high" | "maximum" | "exhaustive";
 /** Exact frame delay in seconds, stored as a reduced fraction. */
 export interface FrameDelay {
@@ -30,8 +30,43 @@ export interface Animation {
   /** Display time for each frame in presentation order. */
   readonly delays: readonly FrameDelay[];
 }
-/** Straight RGBA8 samples in sRGB or the accompanying RGB profile. */
-export interface DecodedImage {
+/** Per-channel precision. Integer samples use their full unsigned range. */
+export interface SamplePrecision {
+  /** Logical bits per channel, including the sign and exponent for floating point. */
+  readonly bitDepth: number;
+  /** Unsigned integer code values or IEEE 754 binary floating point. */
+  readonly sampleType: "uint" | "float";
+}
+/** JPEG XL tone mapping parameters when they differ from the standard defaults. */
+export interface ToneMapping {
+  /** Peak display brightness in nits. */
+  readonly intensityTarget: number;
+  /** Minimum brightness in nits. */
+  readonly minNits: number;
+  /** Whether the linear threshold is relative to the display maximum. */
+  readonly relativeToMaxDisplay: boolean;
+  /** Threshold below which tone mapping stays linear. */
+  readonly linearBelow: number;
+}
+/** D65 RGB color description. Numeric identifiers follow ITU-T H.273 (CICP). */
+export interface ColorInfo {
+  /** 1 for BT.709/sRGB, 9 for BT.2020, 12 for Display P3. */
+  readonly primaries: 1 | 9 | 12;
+  /** 1 for BT.709, 8 for linear, 13 for sRGB, 16 for PQ and 18 for HLG. */
+  readonly transfer: 1 | 8 | 13 | 16 | 18;
+  /** Maximum content light level in ten-thousandths of a nit. Zero or absent means unspecified. */
+  readonly maxCLL?: number;
+  /** Maximum frame-average light level in ten-thousandths of a nit. */
+  readonly maxFALL?: number;
+  /** Original 24-byte PNG mastering display description in lowercase hexadecimal. */
+  readonly masteringDisplay?: string;
+  /** Optional non-default JPEG XL tone mapping. */
+  readonly toneMapping?: ToneMapping;
+}
+/** Unpremultiplied RGBA samples. Omitted precision defaults to 8-bit unsigned sRGB. */
+export interface DecodedImage extends Partial<SamplePrecision> {
+  /** Standard primaries, transfer and light levels alongside any embedded profile. */
+  readonly color?: ColorInfo;
   /** Horizontal size in pixels. */
   readonly width: number;
   /** Vertical size in pixels. */
@@ -42,11 +77,13 @@ export interface DecodedImage {
   readonly icc?: Uint8Array;
   /** Per-frame playback information. Absent on still images. */
   readonly animation?: Animation;
-  /** Full canvases in order, four bytes per pixel including hidden colors. */
+  /** Full RGBA canvases including hidden colors. Each sample uses 1, 2 or 4 little-endian bytes. */
   readonly data: Uint8Array;
 }
 /** Controls passed to each encoder and decoder. */
 export interface CodecOptions {
+  /** Encode only the supplied representation. Ranking sets this after planning the exact depths. */
+  readonly fixedPrecision?: boolean;
   /** Selected preset. */
   readonly effort: Effort;
   /** Maximum allowed decoded area. */
@@ -60,6 +97,8 @@ export interface CodecOptions {
 }
 /** A codec must decode its own output to canonical RGBA. */
 export interface ImageCodec {
+  /** Accepted input precisions. Omit to receive only the original sample layout. */
+  readonly supportedPrecisions?: readonly SamplePrecision[];
   /** Unique format identifier, using an x- prefix for extensions. */
   readonly name: ImageFormat;
   /** File suffix without the period. */
@@ -73,7 +112,7 @@ export interface ImageCodec {
    */
   isAvailable(): Promise<boolean>;
   /** Encode one candidate or a sequence of alternative settings.
-   * @param image - Canonical RGBA8 source.
+   * @param image - Canonical RGBA sequence at the declared precision.
    * @param options - Settings for this operation.
    * @returns One encoding or a stream of candidates.
    */
@@ -120,7 +159,11 @@ export interface Options {
   readonly onWarning?: (message: string) => void;
 }
 /** A verified image including encoded bytes. */
-export interface RankedImage {
+export interface RankedImage extends SamplePrecision {
+  /** Precision before encoding, including sources with exact lower-depth representations. */
+  readonly sourcePrecision: SamplePrecision;
+  /** Verified color description of the displayed samples. */
+  readonly color: ColorInfo;
   /** Encoded format identifier. */
   readonly format: ImageFormat;
   /** Extension appropriate for the encoded bytes. */
@@ -190,11 +233,13 @@ export interface VerificationResult {
   readonly timingMatches: boolean;
   /** Both sequences play the same number of times. */
   readonly loopCountMatches: boolean;
-  /** True for identical ICC bytes or two implicit sRGB profiles. */
+  /** True for matching primaries, transfer, light levels, tone mapping and ICC bytes. */
   readonly colorSpaceMatches: boolean;
 }
 /** Version information for a detected codec. */
 export interface CodecInfo {
+  /** All input precisions supported by this encoder, before per-image restrictions. */
+  readonly supportedPrecisions: readonly SamplePrecision[];
   /** Encoder format. */
   readonly format: NativeFormat;
   /** Native library versions, or null when unavailable. */
@@ -222,7 +267,7 @@ export interface DirectoryOptions extends Options {
   readonly baseline?: ImageFormat;
 }
 /** Size measurements for a single candidate without retaining the encoded bytes. */
-export interface CandidateSummary {
+export interface CandidateSummary extends SamplePrecision {
   /** File type. */
   readonly format: ImageFormat;
   /** Encoded byte count. */

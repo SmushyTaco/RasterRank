@@ -1,6 +1,15 @@
 /** Compare lossless encodings, verify every candidate and select output files.
  * @packageDocumentation
  */
+import {
+  analyzePrecision,
+  precision,
+  type PrecisionAnalysis,
+  precisionPlan,
+  representations,
+  srgb,
+} from "./precision.js";
+import type { SamplePrecision } from "./types.js";
 import { Buffer } from "node:buffer";
 import { basename, extname, resolve } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -46,6 +55,7 @@ export async function saveBytes(path: string, bytes: Uint8Array): Promise<string
  * @param format - File format identifier.
  * @param hit - Whether the cache supplied the result.
  * @param codec - Encoder and decoder implementation.
+ * @param outputPrecision - Verified bit depth and sample type of the chosen file.
  * @param jpegReconstructible - Whether the input JPEG was recovered exactly.
  * @returns A verified result with a save method.
  */
@@ -58,12 +68,16 @@ function entry(
   hit = false,
   codec?: ImageCodec,
   jpegReconstructible = false,
+  outputPrecision = precision(pixels),
 ): RankedImage {
   const extension = codec?.extension ?? format;
   const size = bytes.length;
   const bytesSaved = originalSize - size;
   return Object.freeze({
     format,
+    ...outputPrecision,
+    sourcePrecision: precision(pixels),
+    color: pixels.color ?? srgb,
     extension,
     mimeType: codec?.mimeType ?? "image/" + format,
     size,
@@ -118,6 +132,8 @@ function ranking(entries: RankedImage[], original: RankedImage, warnings: string
 }
 /** Internal candidate data for one format. */
 interface Candidate {
+  /** Precision read back from the selected output. */
+  spec: SamplePrecision;
   /** Winning bytes for this format. */
   bytes: Uint8Array;
   /** Whether those bytes were recovered from the cache. */
@@ -132,6 +148,7 @@ interface Candidate {
  * @param settings - Resolved resource limits.
  * @param hash - SHA-256 of the source.
  * @param warn - Receives recoverable failures.
+ * @param analysis - Image-wide constraints shared by all encoders.
  * @param jpeg - Optional input JPEG for a reversible JPEG XL trial.
  * @returns Best valid encoding or undefined if none passed.
  */
@@ -142,24 +159,27 @@ async function compete(
   settings: CodecOptions,
   hash: string,
   warn: (s: string) => void,
+  analysis: PrecisionAnalysis,
   jpeg?: Buffer,
 ): Promise<Candidate | undefined> {
   if (!/^[a-z0-9]+$/i.test(codec.extension) || !/^image\/[a-z0-9.+-]+$/i.test(codec.mimeType)) {
     throw new Error("Unsafe codec metadata");
   }
   if (!await codec.isAvailable()) throw new Error("Codec unavailable");
-  const file = cacheFile(hash, codec, o);
-  const matches = async (bytes: Uint8Array): Promise<boolean> => {
-    if (!bytes.length) return false;
-    if (!codec.name.startsWith("x-") && detect(Buffer.from(bytes)) !== codec.name) return false;
+  const plan = precisionPlan(pixels, codec, settings, analysis);
+  const file = cacheFile(hash, codec, plan, o);
+  const matches = async (bytes: Uint8Array): Promise<SamplePrecision | undefined> => {
+    if (!bytes.length) return;
+    if (!codec.name.startsWith("x-") && detect(Buffer.from(bytes)) !== codec.name) return;
     const decoded = await codec.decode(new Uint8Array(bytes), settings);
-    return compare(pixels, decoded).identical;
+    return compare(pixels, decoded).identical ? precision(decoded) : undefined;
   };
   if (o.cache) {
     const candidate = await cached(file, settings.memoryBytes / 3);
     if (candidate) {
       try {
-        if (await matches(candidate)) {
+        const spec = await matches(candidate);
+        if (spec) {
           let reversible = false;
           if (jpeg && candidate[0] === 0) {
             try {
@@ -168,7 +188,7 @@ async function compete(
               settings.signal?.throwIfAborted();
             }
           }
-          return { bytes: candidate, hit: true, reversible };
+          return { bytes: candidate, hit: true, reversible, spec };
         }
       } catch {
         settings.signal?.throwIfAborted();
@@ -176,13 +196,15 @@ async function compete(
     }
   }
   let best: Uint8Array | undefined;
-  let complete = true, reversible = false;
+  let complete = true, reversible = false, spec = precision(pixels);
   if (jpeg) {
     // Reconstructed coefficients do not guarantee the two decoders round alike.
     // Only offer a transcode when BOTH the JPEG bytes and displayed pixels match.
     try {
       const xl = await recompressJpeg(jpeg, o);
-      if (await matches(xl)) {
+      const result = await matches(xl);
+      if (result) {
+        spec = result;
         best = xl;
         reversible = true;
       }
@@ -191,27 +213,43 @@ async function compete(
       // Unsupported JPEG coding modes still have the ordinary RGBA path.
     }
   }
-  const protect = o.codecs?.includes(codec)
-    ? {
-      ...pixels,
-      data: new Uint8Array(pixels.data),
-      ...(pixels.poster ? { poster: new Uint8Array(pixels.poster) } : {}),
-      ...(pixels.icc ? { icc: new Uint8Array(pixels.icc) } : {}),
-    }
-    : pixels;
-  const encoded = await codec.encode(protect, settings);
-  const candidates = encoded instanceof Uint8Array ? [encoded] : encoded;
-  for await (const raw of candidates) {
-    settings.signal?.throwIfAborted();
-    const bytes = new Uint8Array(raw);
-    if (!await matches(bytes)) {
+
+  const fixed = { ...settings, fixedPrecision: true };
+  for (const variant of representations(pixels, plan, settings.signal)) {
+    try {
+      const protect = o.codecs?.includes(codec)
+        ? {
+          ...variant,
+          data: new Uint8Array(variant.data),
+          ...(variant.poster ? { poster: new Uint8Array(variant.poster) } : {}),
+          ...(variant.icc ? { icc: new Uint8Array(variant.icc) } : {}),
+        }
+        : variant;
+      const encoded = await codec.encode(protect, fixed);
+      const candidates = encoded instanceof Uint8Array ? [encoded] : encoded;
+      for await (const raw of candidates) {
+        settings.signal?.throwIfAborted();
+        const bytes = new Uint8Array(raw);
+        const result = await matches(bytes);
+        if (!result) {
+          complete = false;
+          warn(codec.name + ": verification failed");
+          continue;
+        }
+        if (!best || bytes.length < best.length) {
+          spec = result;
+          best = bytes;
+          reversible = false;
+        }
+      }
+    } catch (error) {
+      settings.signal?.throwIfAborted();
+      if (o.strict) throw error;
       complete = false;
-      warn(codec.name + ": verification failed");
-      continue;
-    }
-    if (!best || bytes.length < best.length) {
-      best = bytes;
-      reversible = false;
+      warn(
+        codec.name + " (" + (variant.sampleType ?? "uint") + (variant.bitDepth ?? 8) + "): " +
+          String(error),
+      );
     }
   }
   if (!best) return;
@@ -222,7 +260,7 @@ async function compete(
       warn("Cache write failed: " + String(error));
     }
   }
-  return { bytes: best, hit: false, reversible };
+  return { bytes: best, hit: false, reversible, spec };
 }
 /** Rank one verified encoding per format in ascending byte order.
  * @param input - Input file path or encoded image bytes.
@@ -254,6 +292,7 @@ export async function rank(input: ImageInput, options: Options = {}): Promise<Ra
     if (!results.length) throw new Error("Metadata preservation requires the original");
     return ranking(results, original, warnings);
   }
+  const analysis = analyzePrecision(pixels, settings.signal);
   const custom = new Map(options.codecs?.map((c) => [c.name, c]));
   if (custom.size !== (options.codecs?.length ?? 0)) throw new Error("Duplicate custom codec");
   const requested = options.formats ?? [...formats, ...custom.keys()];
@@ -270,11 +309,11 @@ export async function rank(input: ImageInput, options: Options = {}): Promise<Ra
           ? await nativeCodec(id as typeof formats[number])
           : undefined);
       if (!codec || id === "jpeg" || id === "gif") throw new Error("Unknown output format " + id);
-      const jpeg = format === "jpeg" && id === "jxl" && !custom.has(id) &&
+      const jpeg = format === "jpeg" && pixels.bitDepth === 8 && id === "jxl" && !custom.has(id) &&
           options.jpegRecompression !== false && options.metadata !== "strip"
         ? bytes
         : undefined;
-      const candidate = await compete(codec, pixels, options, settings, hash, warn, jpeg);
+      const candidate = await compete(codec, pixels, options, settings, hash, warn, analysis, jpeg);
       if (!candidate) continue;
       const result = entry(
         name,
@@ -285,6 +324,7 @@ export async function rank(input: ImageInput, options: Options = {}): Promise<Ra
         candidate.hit,
         codec,
         candidate.reversible,
+        candidate.spec,
       );
       const previous = results.findIndex((x) => x.format === id);
       if (previous < 0) results.push(result);
@@ -294,7 +334,13 @@ export async function rank(input: ImageInput, options: Options = {}): Promise<Ra
       warn(id + ": " + String(error));
     }
   }
-  if (!results.length) throw new Error("No verified output. " + warnings.join(" "));
+  if (!results.length) {
+    throw new Error(
+      "No verified output. " +
+        (warnings.join(" ") ||
+          "No requested encoder can preserve this precision and color information."),
+    );
+  }
   return ranking(results, original, warnings);
 }
 /** Choose the smallest safe representation, always comparing against the original.

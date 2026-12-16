@@ -46,7 +46,9 @@ int main(int argc, char **argv) {
                 << "\n";
       return 0;
     }
-    check(argc == 5);
+    check(argc == 6);
+    maxRawBytes = std::stoul(argv[5]);
+    check(maxRawBytes && maxRawBytes <= 1073741824u);
     string action = argv[1], format = argv[2];
     int setting = std::stoi(argv[3]);
     maxPixels = std::stoul(argv[4]);
@@ -86,6 +88,15 @@ int main(int argc, char **argv) {
       } else {
         check(action == "encode");
         seq = receive(in);
+        if (format != "png" && format != "apng")
+          require(seq.masteringDisplay.empty(),
+                  "Unsupported mastering display metadata");
+        if (format == "webp")
+          require(seq.precision.bits == 8 && seq.color.srgb() &&
+                      !seq.color.lights() && !seq.color.tone(),
+                  "WebP precision or color incompatible");
+        if (format != "jxl")
+          require(!seq.color.tone(), "Cannot preserve JPEG XL tone mapping");
         require(seq.poster.data.empty() || format == "apng" || format == "png",
                 "Cannot preserve a distinct APNG poster");
         if (format == "png" || format == "apng")

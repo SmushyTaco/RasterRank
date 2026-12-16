@@ -5,10 +5,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { ImageCodec, Options } from "./types.js";
+import type { ImageCodec, Options, SamplePrecision } from "./types.js";
 
 /** Cache schema includes the search schedule and native bridge revision. */
-const version = "rasterrank-0.1.0-v2";
+const version = "rasterrank-0.1.0-v4";
 /** Compute a portable content signature.
  * @param bytes - Data to store or fingerprint.
  * @returns Lowercase hexadecimal SHA-256.
@@ -26,10 +26,16 @@ export function cacheDir(cache: Options["cache"]): string {
 /** Construct a key independent of the source path or other requested formats.
  * @param hash - SHA-256 of the source.
  * @param codec - Encoder and decoder implementation.
+ * @param plan - Ordered compatible trials after applying capability and resource limits.
  * @param o - Limits and behavior for this request.
  * @returns Path for this codec and source.
  */
-export function cacheFile(hash: string, codec: ImageCodec, o: Options): string {
+export function cacheFile(
+  hash: string,
+  codec: ImageCodec,
+  plan: readonly SamplePrecision[],
+  o: Options,
+): string {
   return join(
     cacheDir(o.cache),
     digest(
@@ -38,6 +44,7 @@ export function cacheFile(hash: string, codec: ImageCodec, o: Options): string {
         hash,
         codec.name,
         codec.version,
+        plan.map(({ bitDepth, sampleType }) => [sampleType, bitDepth]),
         o.effort ?? "balanced",
         o.metadata ?? "essential",
         o.jpegRecompression ?? true,

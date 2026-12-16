@@ -42,13 +42,88 @@ for (const item of candidates.fallbacks()) await item.save("public/variants");
 | `concurrency` | auto | Directory jobs, capped by available memory |
 | `signal` | unset | AbortSignal for cancellation |
 
-Maximum and exhaustive try multiple lossless settings. Exhaustive is a finite preset sweep. No preset promises a theoretical minimum. Time measurements and cache hits never determine rank. SHA-256 cache keys include source contents, format, implementation version, effort, metadata policy and cache revision. Hits are integrity-checked and decoded again. Use a trusted cache directory.
+### Precision search by effort
+
+RasterRank analyzes the samples once, then checks the exact layouts each encoder accepts within the memory budget. Every preset tries the source precision first when compatible. A wider layout can compress better. Only the verified byte count decides which file wins.
+
+| Effort | Precision trials per format | Native settings per layout |
+| --- | --- | --- |
+| `fast` | Source plus the lowest eligible depth in each sample family | One fast setting |
+| `balanced` | Fast choices plus compatible 8, 10, 12 and 16-bit integers and both float widths | One balanced setting |
+| `high` | Balanced choices plus every other remaining eligible depth, starting with the widest | One high-effort setting |
+| `maximum` | Every compatible depth, including exact increases | Several settings per format |
+| `exhaustive` | Every compatible depth | Every setting in the configured sweep for that encoder |
+
+Use `maximum` to search all supported depths. Use `exhaustive` when additional encoder trials are worth the build time. For example, binary artwork can qualify for 26 JPEG XL layouts. With eight configured JPEG XL settings, exhaustive search can try 208 encodes for that format alone. No preset guarantees a theoretical minimum.
+
+SHA-256 cache keys include the source contents, format, implementation version, ordered precision trials, effort, metadata policy and cache revision. Hits are integrity-checked and decoded again. Use a trusted cache directory.
+
+## Bit depth, HDR and exact reductions
+
+RasterRank detects the sample representation before trying encoders. The same call works for stills and animations.
+
+```ts
+import { rank } from "rasterrank";
+
+const results = await rank("gradient-16.png");
+for (const image of results) {
+  console.log(image.format, image.sourcePrecision.bitDepth, image.bitDepth,
+    image.sampleType, image.color, image.size);
+}
+```
+
+| Family | Supported precision | Behavior |
+| --- | --- | --- |
+| WebP | Unsigned 8-bit | Eligible only if all samples and color information survive exactly |
+| AVIF | Unsigned 8, 10 or 12-bit | Full-range 4:4:4 identity matrix for generated files |
+| PNG and APNG | Unsigned 1–16 significant bits | Store in 8 or 16 bits and mark intermediate depths with `sBIT` |
+| JPEG XL | Unsigned 1–24 bits, IEEE binary16 and binary32 | Also handles HDR and floating-point animation |
+| JPEG input | TurboJPEG-supported integer precisions through 16 bits | Includes 12-bit and lossless 16-bit JPEG |
+| GIF input | 8-bit palette components | Compare complete rendered RGBA frames |
+
+`bitDepth` is the number of significant bits **per channel**. `sampleType` is `"uint"` or `"float"`. A 32-bit float channel and a four-channel 8-bit pixel are different representations. No built-in file codec accepts general 32-bit unsigned integer channels. An encoder that cannot represent a source is left out of the competition. The original stays eligible by default.
+
+### Exact integer and floating-point conversions
+
+Every channel in every displayed frame counts, including RGB behind zero alpha and any fallback poster. RasterRank uses the exact fraction `code / (2^bits - 1)` for an unsigned sample. It reduces the common denominator of all samples once. A target is eligible when that denominator divides the target's maximum code. The source and target bit depths do not need to divide one another.
+
+- A 16-bit code of 32,896 maps exactly to 128 at 8 bits. A single 32,897 rules out WebP.
+- A 16-bit code of 4,369 and a 12-bit code of 273 both represent exactly 1/15. A 12-bit code of 1,365 and a 10-bit code of 341 both represent 1/3.
+- A PNG with `sBIT` is interpreted at lower precision only when expanding the significant codes reproduces every stored sample.
+
+Binary32 can use binary16 when every value converts back exactly, including the sign of zero. For conversions between binary floats and normalized unsigned integers, only positive zero and one are shared exactly. A finite binary fraction has a power-of-two denominator, while the unsigned maximum is odd. For example, 0.5 falls between 127/255 and 128/255. Neither rounding it nor discarding a negative zero is allowed. Fractional, negative and above-white float values can still compete in compatible floating-point layouts.
+
+### Inspect the search or extend a codec
+
+`getAvailableCodecs()` reports each built-in encoder's `supportedPrecisions`. Use `selectPrecisions` with decoded pixels to preview the exact trials before encoding. Encoding and decoding still have to succeed, including playback and color checks.
+
+```ts
+import { nativeCodec, selectPrecisions } from "rasterrank";
+
+const codec = await nativeCodec("avif");
+const image = {
+  width: 1, height: 1, bitDepth: 16,
+  data: Uint8Array.of(17, 17, 0, 0, 255, 255, 255, 255),
+};
+const trials = selectPrecisions(image, codec, {
+  effort: "maximum", maxPixels: 1, memoryBytes: 64 * 1024 * 1024, timeoutMs: 60_000,
+});
+console.log(trials.map(p => p.bitDepth)); // [8, 12]
+```
+
+Custom codecs can declare `supportedPrecisions` using unsigned depths 1–32 and IEEE float depths 16 or 32. Omit the property to keep receiving the original sample layout. Ranking calls the encoder once per selected layout with `fixedPrecision: true`. It converts each trial directly from the source and checks decoded samples against that same source. A codec can yield several compression settings for each layout.
+
+### Color and memory
+
+Supported color descriptions include D65 sRGB/BT.709, Display P3 and BT.2020 primaries with sRGB, BT.709, linear, PQ or HLG transfer curves. RasterRank preserves RGB ICC profiles, content light levels and supported tone mapping data. It does not tone-map HDR to SDR to gain a smaller file. A distinct PNG mastering display record limits output to PNG/APNG. Non-default JPEG XL tone mapping limits output to JPEG XL.
+
+Custom adapters receive interleaved straight RGBA bytes with 1, 2 or 4 little-endian bytes per sample. Unsigned values are right-aligned at the declared precision. Missing precision fields mean unsigned 8-bit for compatibility. The raw canvas budget is one sixteenth of the per-job memory allowance, capped at 1 GiB. A 16-bit RGBA frame uses twice as much raw memory as an 8-bit frame. Increase `memoryLimitMB` or reduce directory concurrency for large high-precision sequences.
 
 ## JPEG photographs
 
 Both `.jpg` and `.jpeg` are supported. RasterRank applies all eight EXIF orientations to the decoded pixels before comparison. It reassembles segmented RGB ICC profiles and requires candidates to preserve the exact profile bytes. Generated pixel encodings use the displayed orientation without requiring an EXIF tag. Retaining the original is always an option.
 
-For supported JPEGs, RasterRank also asks libjxl to compress the original JPEG coefficients. A reversible JPEG XL candidate must reconstruct the input byte for byte **and** match every rendered pixel to enter the size ranking. JPEG and JPEG XL decoders can round differently. A reversible file can therefore succeed as an archive even when it is excluded from the ranking. Check `item.jpegReconstructible` on a ranked entry.
+For supported 8-bit JPEGs, RasterRank also asks libjxl to compress the original JPEG coefficients. A reversible JPEG XL candidate must reconstruct the input byte for byte **and** match every rendered pixel to enter the size ranking. JPEG and JPEG XL decoders can round differently. A reversible file can therefore succeed as an archive even when it is excluded from the ranking. Check `item.jpegReconstructible` on a ranked entry.
 
 Use the standalone functions to archive and restore JPEGs independently of the size competition.
 
@@ -91,9 +166,9 @@ An APNG with a distinct fallback poster can be re-encoded as APNG. Other built-i
 
 ### Exactness and boundaries
 
-- Verification compares unassociated 8-bit samples, including hidden RGB behind zero alpha. Untagged sources are treated as sRGB. RGB ICC profiles are limited to 4 MiB and validated with Little CMS. No color conversion is applied. JPEG and GIF are input and fallback formats only.
+- Verification compares unassociated samples at their original precision, including hidden RGB behind zero alpha. Untagged sources are treated as sRGB. RGB ICC profiles are limited to 4 MiB and validated with Little CMS. No color conversion is applied. JPEG and GIF are input and fallback formats only.
 - The pixel budget covers the sum of all full canvases, including a separate poster. The native limit is 65,535 canvases. Increase `memoryLimitMB` as well as `maxPixels` for large animations.
-- Unsupported cases include high bit depth, HDR, non-RGB profiles, multi-picture JPEGs, GIF plain-text rendering, AVIF with unspecified loop counts, and JPEG XL timecodes. An incompatible source raises `UnsupportedImageError` in the single-file API. Directory builds copy recognized unsupported inputs unchanged. HTML builds leave their markup intact. Corrupt files and resource-limit errors fail the operation. SVG files are never transcoded.
+- Unsupported cases include HDR gain maps, non-finite float samples, mixed integer/float channels, non-RGB profiles, multi-picture JPEGs, GIF plain-text rendering, AVIF with unspecified loop counts, and JPEG XL timecodes. An incompatible source raises `UnsupportedImageError` in the single-file API. Directory builds copy recognized unsupported inputs unchanged. HTML builds leave their markup intact. Corrupt files and resource-limit errors fail the operation. SVG files are never transcoded.
 - The native helper isolates codec work in subprocesses with byte pipes, size checks and cancellation. The memory setting is an estimate, not an OS memory sandbox. Use an isolated build environment for untrusted uploads.
 - For custom formats implement `ImageCodec` from `rasterrank/codecs` using an `x-` name, a stable version, an encoder, an availability check and a decoder. Pass trusted implementations in `codecs`. An async generator can emit multiple trials. The built-in helper is required for source decoding.
 

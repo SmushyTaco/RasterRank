@@ -35,7 +35,7 @@ void orient(Image &im, int value) {
   if (value == 1)
     return;
   Image next;
-  next.init(value >= 5 ? im.h : im.w, value >= 5 ? im.w : im.h);
+  next.init(value >= 5 ? im.h : im.w, value >= 5 ? im.w : im.h, im.precision);
   for (uint32_t y = 0; y < im.h; ++y)
     for (uint32_t x = 0; x < im.w; ++x) {
       auto a = (value == 2 || value == 3 || value == 7 || value == 8)
@@ -46,8 +46,9 @@ void orient(Image &im, int value) {
                    : y;
       if (value >= 5)
         std::swap(a, b);
-      std::memcpy(next.data.data() + 4 * (size_t(b) * next.w + a),
-                  im.data.data() + 4 * (size_t(y) * im.w + x), 4);
+      std::memcpy(next.data.data() + im.stride() * (size_t(b) * next.w + a),
+                  im.data.data() + im.stride() * (size_t(y) * im.w + x),
+                  im.stride());
     }
   im = std::move(next);
 }
@@ -96,13 +97,30 @@ void decodeJpeg(Sequence &seq, const Bytes &b) {
   auto h = tj3Init(TJINIT_DECOMPRESS);
   check(h);
   check(tj3DecompressHeader(h, b.data(), b.size()) == 0);
-  require(tj3Get(h, TJPARAM_PRECISION) == 8 &&
+  int bits = tj3Get(h, TJPARAM_PRECISION);
+  require(bits >= 2 && bits <= 16 &&
           tj3Get(h, TJPARAM_COLORSPACE) != TJCS_CMYK &&
           tj3Get(h, TJPARAM_COLORSPACE) != TJCS_YCCK);
-  im.init(tj3Get(h, TJPARAM_JPEGWIDTH), tj3Get(h, TJPARAM_JPEGHEIGHT));
-  check(tj3Decompress8(h, b.data(), b.size(), im.data.data(), 0, TJPF_RGBA) ==
-        0);
-
+  seq.precision.bits = uint32_t(bits);
+  im.init(tj3Get(h, TJPARAM_JPEGWIDTH), tj3Get(h, TJPARAM_JPEGHEIGHT),
+          seq.precision);
+  // Set opaque alpha explicitly. The filler alpha supplied by some TurboJPEG
+  // builds is the storage maximum rather than the maximum of a sub-word
+  // precision.
+  if (bits <= 8)
+    check(tj3Decompress8(h, b.data(), b.size(), im.data.data(), 0, TJPF_RGBA) ==
+          0);
+  else if (bits <= 12)
+    check(tj3Decompress12(h, b.data(), b.size(),
+                          reinterpret_cast<short *>(im.data.data()), 0,
+                          TJPF_RGBA) == 0);
+  else
+    check(tj3Decompress16(h, b.data(), b.size(),
+                          reinterpret_cast<unsigned short *>(im.data.data()), 0,
+                          TJPF_RGBA) == 0);
+  for (size_t off = 3 * im.precision.bytes(); off < im.data.size();
+       off += im.stride())
+    put(im.data.data() + off, im.precision.bytes(), im.precision.peak());
   tj3Destroy(h);
   orient(im, rotate);
 }

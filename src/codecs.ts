@@ -1,4 +1,13 @@
 /** Native codecs and public adapter types. @packageDocumentation */
+import {
+  analyzePrecision,
+  precision,
+  precisionPlan,
+  rawLimit,
+  representations,
+  srgb,
+  width as sampleWidth,
+} from "./precision.js";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
@@ -9,14 +18,22 @@ import { Buffer } from "node:buffer";
 import {
   type CodecInfo,
   type CodecOptions,
+  type ColorInfo,
   type DecodedImage,
   type Effort,
   formats,
   type ImageCodec,
   type ImageFormat,
   type NativeFormat,
+  type SamplePrecision,
 } from "./types.js";
-export type { CodecInfo, CodecOptions, DecodedImage, ImageCodec } from "./types.js";
+export type {
+  CodecInfo,
+  CodecOptions,
+  DecodedImage,
+  ImageCodec,
+  SamplePrecision,
+} from "./types.js";
 
 /** Signals a well-formed image outside the supported color, depth or animation subset. */
 export class UnsupportedImageError extends Error {
@@ -127,17 +144,90 @@ async function versions(): Promise<Map<string, string>> {
   }
   return await probe;
 }
+/** Build an immutable list of unsigned channel layouts.
+ * @param depths - Supported significant bit counts.
+ * @returns Validated unsigned capabilities.
+ */
+function unsigned(depths: readonly number[]): readonly SamplePrecision[] {
+  return Object.freeze(depths.map((bitDepth) => precision({ bitDepth })));
+}
+/** Logical precisions accepted by each native encoder, including PNG significant bits. */
+const supported: Readonly<Record<NativeFormat, readonly SamplePrecision[]>> = {
+  webp: unsigned([8]),
+  avif: unsigned([8, 10, 12]),
+  png: unsigned(Array.from({ length: 16 }, (_, i) => i + 1)),
+  jxl: Object.freeze([
+    ...unsigned(Array.from({ length: 24 }, (_, i) => i + 1)),
+    precision({ sampleType: "float", bitDepth: 16 }),
+    precision({ sampleType: "float", bitDepth: 32 }),
+  ]),
+};
+/** Preview the lossless precision trials for an encoder without starting any encodes.
+ * @param image - Source samples, including every frame and the optional poster.
+ * @param codec - Encoder whose input capabilities constrain the search.
+ * @param options - Effort preset and resource limits.
+ * @returns The exact layouts in trial order, before native encoding and verification.
+ */
+export function selectPrecisions(
+  image: DecodedImage,
+  codec: ImageCodec,
+  options: CodecOptions,
+): readonly SamplePrecision[] {
+  return Object.freeze(
+    precisionPlan(image, codec, options, analyzePrecision(image, options.signal)),
+  );
+}
 /** Detect native implementations without encoding anything.
  * @returns Availability for every built-in output format.
  */
 export async function getAvailableCodecs(): Promise<readonly CodecInfo[]> {
   try {
     const info = await versions();
-    return formats.map((format) => ({ format, version: info.get(format) ?? null }));
+    return formats.map((format) => ({
+      format,
+      supportedPrecisions: supported[format],
+      version: info.get(format) ?? null,
+    }));
   } catch (e) {
-    return formats.map((format) => ({ format, version: null, error: String(e) }));
+    return formats.map((format) => ({
+      format,
+      supportedPrecisions: supported[format],
+      version: null,
+      error: String(e),
+    }));
   }
 }
+/** Read the color part of the wire header without reinterpreting integer samples.
+ * @param raw - Native protocol header.
+ * @returns Immutable color information shared across all frames.
+ */
+function readColor(raw: Buffer): ColorInfo {
+  const primaries = raw.readUInt32BE(32),
+    transfer = raw.readUInt32BE(36),
+    maxCLL = raw.readUInt32BE(40),
+    maxFALL = raw.readUInt32BE(44);
+  if (
+    (primaries !== 1 && primaries !== 9 && primaries !== 12) ||
+    (transfer !== 1 && transfer !== 8 && transfer !== 13 && transfer !== 16 && transfer !== 18)
+  ) throw new Error("Unknown native color encoding");
+  const intensityTarget = raw.readFloatBE(48),
+    minNits = raw.readFloatBE(52),
+    relativeToMaxDisplay = !!raw.readUInt32BE(56),
+    linearBelow = raw.readFloatBE(60);
+  const toneMapping = intensityTarget || minNits || relativeToMaxDisplay || linearBelow
+    ? Object.freeze({ intensityTarget, minNits, relativeToMaxDisplay, linearBelow })
+    : undefined;
+  return Object.freeze({
+    primaries,
+    transfer,
+    ...(maxCLL ? { maxCLL } : {}),
+    ...(maxFALL ? { maxFALL } : {}),
+    ...(raw.readUInt32BE(64) === 24 ? { masteringDisplay: raw.toString("hex", 68, 92) } : {}),
+    ...(toneMapping ? { toneMapping } : {}),
+  });
+}
+/** Fixed header length before frame delays and optional profile bytes. */
+const headerSize = 92;
 /** Decode using the native implementation, validating dimensions before returning samples.
  * @param format - File format identifier.
  * @param data - Encoded source bytes.
@@ -150,9 +240,9 @@ export async function decodeNative(
   o: CodecOptions,
 ): Promise<DecodedImage> {
   const raw = await invoke(
-    ["decode", format, "0", String(o.maxPixels)],
+    ["decode", format, "0", String(o.maxPixels), String(rawLimit(o))],
     data,
-    24 + 8 * 65535 + 4194304 + 4 * o.maxPixels,
+    headerSize + 8 * 65535 + 4194304 + rawLimit(o),
     o.timeoutMs,
     o.signal,
   );
@@ -162,23 +252,32 @@ export async function decodeNative(
     plays = raw.readUInt32BE(12),
     profile = raw.readUInt32BE(16);
   const poster = raw.readUInt32BE(20);
-  const header = 24 + count * 8;
+  const bitDepth = raw.readUInt32BE(24), exponent = raw.readUInt32BE(28);
+  const spec = precision({ bitDepth, sampleType: exponent ? "float" : "uint" });
+  if (exponent && exponent !== (bitDepth === 16 ? 5 : 8)) {
+    throw new Error("Malformed native precision");
+  }
+  const stride = 4 * sampleWidth(bitDepth);
+  const header = headerSize + count * 8;
   const area = width * height * Math.max(1, count);
   if (
     !area || area > o.maxPixels || count > 65535 || profile > 4194304 ||
     poster > 1 || (poster && !count) || area + poster * width * height > o.maxPixels ||
-    raw.length !== header + profile + (area + poster * width * height) * 4
+    raw.length !== header + profile + (area + poster * width * height) * stride
   ) throw new Error("Malformed native output");
   const delays = Object.freeze(Array.from({ length: count }, (_, i) => {
-    const numerator = raw.readUInt32BE(24 + i * 8), denominator = raw.readUInt32BE(28 + i * 8);
+    const numerator = raw.readUInt32BE(headerSize + i * 8),
+      denominator = raw.readUInt32BE(headerSize + 4 + i * 8);
     if (!denominator) throw new Error("Invalid animation clock");
     return Object.freeze({ numerator, denominator });
   }));
   return {
     width,
     height,
-    data: raw.subarray(header + profile, header + profile + area * 4),
-    ...(poster ? { poster: raw.subarray(header + profile + area * 4) } : {}),
+    ...spec,
+    color: readColor(raw),
+    data: raw.subarray(header + profile, header + profile + area * stride),
+    ...(poster ? { poster: raw.subarray(header + profile + area * stride) } : {}),
     ...(profile ? { icc: raw.subarray(header, header + profile) } : {}),
     ...(count ? { animation: Object.freeze({ plays, delays }) } : {}),
   };
@@ -188,16 +287,21 @@ export async function decodeNative(
  * @returns Bounded native request payload.
  */
 function serialize(image: DecodedImage): Buffer {
+  const spec = precision(image),
+    stride = 4 * sampleWidth(spec.bitDepth),
+    color = image.color ?? srgb,
+    tone = color.toneMapping;
   const delays = image.animation?.delays ?? [];
   const profile = image.icc?.length ?? 0;
   if (
     delays.length > 65535 || profile > 4194304 || (image.animation && !delays.length) ||
-    image.width * image.height * 4 * Math.max(1, delays.length) !== image.data.length
+    image.width * image.height * stride * Math.max(1, delays.length) !== image.data.length
   ) throw new Error("Invalid sequence layout");
   if (
-    image.poster && (!image.animation || image.poster.length !== image.width * image.height * 4)
+    image.poster &&
+    (!image.animation || image.poster.length !== image.width * image.height * stride)
   ) throw new Error("Invalid poster");
-  const header = 24 + 8 * delays.length;
+  const header = headerSize + 8 * delays.length;
   const request = Buffer.allocUnsafe(
     header + profile + image.data.length + (image.poster?.length ?? 0),
   );
@@ -207,9 +311,27 @@ function serialize(image: DecodedImage): Buffer {
   request.writeUInt32BE(image.animation?.plays ?? 1, 12);
   request.writeUInt32BE(profile, 16);
   request.writeUInt32BE(image.poster ? 1 : 0, 20);
+  request.writeUInt32BE(spec.bitDepth, 24);
+  request.writeUInt32BE(spec.sampleType === "uint" ? 0 : spec.bitDepth === 16 ? 5 : 8, 28);
+  request.writeUInt32BE(color.primaries, 32);
+  request.writeUInt32BE(color.transfer, 36);
+  request.writeUInt32BE(color.maxCLL ?? 0, 40);
+  request.writeUInt32BE(color.maxFALL ?? 0, 44);
+  request.writeFloatBE(tone?.intensityTarget ?? 0, 48);
+  request.writeFloatBE(tone?.minNits ?? 0, 52);
+  request.writeUInt32BE(tone?.relativeToMaxDisplay ? 1 : 0, 56);
+  request.writeFloatBE(tone?.linearBelow ?? 0, 60);
+  request.fill(0, 64, headerSize);
+  if (color.masteringDisplay !== undefined) {
+    if (!/^[a-f0-9]{48}$/.test(color.masteringDisplay)) {
+      throw new Error("Invalid mastering display");
+    }
+    request.writeUInt32BE(24, 64);
+    request.write(color.masteringDisplay, 68, "hex");
+  }
   for (const [i, d] of delays.entries()) {
-    request.writeUInt32BE(d.numerator, 24 + 8 * i);
-    request.writeUInt32BE(d.denominator, 28 + 8 * i);
+    request.writeUInt32BE(d.numerator, headerSize + 8 * i);
+    request.writeUInt32BE(d.denominator, headerSize + 4 + 8 * i);
   }
   if (image.icc) request.set(image.icc, header);
   request.set(image.data, header + profile);
@@ -230,7 +352,13 @@ export async function jpegTransform(
   const effort = settings[options.effort].jxl[0] ?? 7;
   const bound = Math.min(1073741824, Math.floor(options.memoryBytes / 3));
   return await invoke(
-    [action, "jxl", String(action === "transcode" ? effort : bound), String(options.maxPixels)],
+    [
+      action,
+      "jxl",
+      String(action === "transcode" ? effort : bound),
+      String(options.maxPixels),
+      String(rawLimit(options)),
+    ],
     data,
     bound,
     options.timeoutMs,
@@ -258,8 +386,9 @@ export async function nativeCodec(name: NativeFormat | "apng"): Promise<ImageCod
   const id = name === "apng" ? "png" : name;
   const version = (await versions()).get(id);
   if (!version) throw new Error("Missing native codec " + name);
-  return {
+  const adapter: ImageCodec = {
     name,
+    supportedPrecisions: supported[id],
     extension: name,
     mimeType: "image/" + name,
     version,
@@ -270,7 +399,7 @@ export async function nativeCodec(name: NativeFormat | "apng"): Promise<ImageCod
       return Promise.resolve(true);
     },
     /** Stream candidates in preset order, one native invocation at a time.
-     * @param image - Canonical RGBA8 source.
+     * @param image - Canonical RGBA samples at the declared precision.
      * @param opts - Work limits and search preset.
      * @returns One encoding or a stream of candidates.
      */
@@ -278,17 +407,27 @@ export async function nativeCodec(name: NativeFormat | "apng"): Promise<ImageCod
       if (name === "apng" && !image.animation) {
         throw new UnsupportedImageError("APNG requires animation");
       }
-      const request = serialize(image);
-      for (const level of settings[opts.effort][id]) {
-        yield await invoke(
-          ["encode", name, String(level), String(opts.maxPixels)],
-          request,
-          Math.floor(opts.memoryBytes / 3),
-          opts.timeoutMs,
-          opts.signal,
-        );
+      const variants = opts.fixedPrecision
+        ? [image]
+        : representations(image, selectPrecisions(image, adapter, opts), opts.signal);
+      for (const variant of variants) {
+        opts.signal?.throwIfAborted();
+        if (variant.data.length + (variant.poster?.length ?? 0) > rawLimit(opts)) {
+          throw new RangeError("Decoded byte limit exceeded");
+        }
+        const request = serialize(variant);
+        for (const level of settings[opts.effort][id]) {
+          yield await invoke(
+            ["encode", name, String(level), String(opts.maxPixels), String(rawLimit(opts))],
+            request,
+            Math.floor(opts.memoryBytes / 3),
+            opts.timeoutMs,
+            opts.signal,
+          );
+        }
       }
     },
     decode: (data, opts) => decodeNative(name, data, opts),
   };
+  return adapter;
 }

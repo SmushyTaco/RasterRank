@@ -75,6 +75,8 @@ async function single(options: DirectoryOptions): Promise<Report> {
       format: item.format,
       size: item.size,
       cached: item.cached,
+      bitDepth: item.bitDepth,
+      sampleType: item.sampleType,
       frameCount: item.frameCount,
       jpegReconstructible: item.jpegReconstructible,
       ...(file ? { path: file } : {}),

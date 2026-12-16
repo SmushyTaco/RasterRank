@@ -159,6 +159,8 @@ async function processDirectory(
           format: item.format,
           size: item.size,
           cached: item.cached,
+          bitDepth: item.bitDepth,
+          sampleType: item.sampleType,
           frameCount: item.frameCount,
           jpegReconstructible: item.jpegReconstructible,
           ...(written ? { path: written } : {}),

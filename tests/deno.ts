@@ -2,7 +2,14 @@
  * @packageDocumentation
  */
 // @deno-types="../dist/index.d.ts"
-import { rank, recompressJpeg, reconstructJpeg, verify } from "../dist/index.js";
+import {
+  nativeCodec,
+  rank,
+  recompressJpeg,
+  reconstructJpeg,
+  selectPrecisions,
+  verify,
+} from "../dist/index.js";
 import { png } from "./fixtures.mjs";
 /** Generated input with alpha. */
 const input: Uint8Array = png(48, 21, true);
@@ -22,6 +29,30 @@ if (
   animation.length !== 4 ||
   animation.some((item) => item.frameCount !== 4 || item.animation?.plays !== 3)
 ) throw new Error("Animation verification failed");
+/** Preserve high precision without allowing WebP to truncate lower bits. */
+const highDepth = await rank("tests/data/ref-16.jpg", {
+  strict: true,
+  effort: "fast",
+  includeOriginal: false,
+});
+if (highDepth.length !== 2 || highDepth.some((file) => file.bitDepth !== 16)) {
+  throw new Error("Deno sample precision failure");
+}
+/** Preview a mathematically exact float-to-integer trial in Deno. */
+const exact = selectPrecisions(
+  {
+    width: 1,
+    height: 1,
+    sampleType: "float",
+    bitDepth: 32,
+    data: new Uint8Array(Float32Array.of(0, 1, 0, 1).buffer),
+  },
+  await nativeCodec("webp"),
+  { effort: "maximum", maxPixels: 1, memoryBytes: 64 * 1024 * 1024, timeoutMs: 60000 },
+);
+if (exact.length !== 1 || exact[0]?.bitDepth !== 8 || exact[0].sampleType !== "uint") {
+  throw new Error("Deno precision planning failed");
+}
 /** Reconstruct the reference JPEG through Deno's native subprocess bridge. */
 const original = await Deno.readFile("tests/data/reference.jpg");
 /** Restored stream including the original JPEG markers. */

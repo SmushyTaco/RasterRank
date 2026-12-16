@@ -1,5 +1,24 @@
 #pragma once
-const JxlPixelFormat layout{4, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0};
+// The public libjxl ABI supplies integer buffers through 16 bits. For
+// 17–24-bit integers use its normalized float bridge and check both directions.
+JxlPixelFormat layoutFor(const Precision &p) {
+  p.validate();
+  require(p.exponent || p.bits <= 24, "JPEG XL integer depth exceeds 24 bits");
+  auto type = p.exponent ? (p.bits == 16 ? JXL_TYPE_FLOAT16 : JXL_TYPE_FLOAT)
+                         : (p.bits <= 8    ? JXL_TYPE_UINT8
+                            : p.bits <= 16 ? JXL_TYPE_UINT16
+                                           : JXL_TYPE_FLOAT);
+  return {4, type, JXL_NATIVE_ENDIAN, 0};
+}
+uint32_t recoverCode(float f, uint32_t peak) {
+  require(std::isfinite(f) && f >= 0 && f <= 1,
+          "Invalid normalized integer sample");
+  return uint32_t(std::round(double(f) * peak));
+}
+float defaultIntensity(uint32_t transfer) {
+  return transfer == 16 ? 10000.0f : transfer == 18 ? 1000.0f : 255.0f;
+}
+const JxlBitDepth nativeCodes{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
 
 void decodeJxl(Sequence &seq, const Bytes &b) {
   auto d = JxlDecoderCreate(nullptr);
@@ -13,16 +32,36 @@ void decodeJxl(Sequence &seq, const Bytes &b) {
   JxlBasicInfo info{};
   JxlFrameHeader header{};
   Image im;
+  bool mixedInteger = false;
+  std::vector<float> mixed;
   for (;;) {
     auto s = JxlDecoderProcessInput(d);
     if (s == JXL_DEC_SUCCESS)
       break;
     if (s == JXL_DEC_BASIC_INFO) {
       check(JxlDecoderGetBasicInfo(d, &info) == JXL_DEC_SUCCESS);
-      require(info.bits_per_sample == 8 && !info.exponent_bits_per_sample &&
-                  info.alpha_bits <= 8 && !info.alpha_premultiplied &&
+      seq.precision = {info.bits_per_sample, info.exponent_bits_per_sample};
+      layoutFor(seq.precision);
+      require(!info.alpha_premultiplied &&
                   info.num_extra_channels == (info.alpha_bits ? 1u : 0u),
-              "Unsupported JPEG XL depth or extra channels");
+              "Unsupported JPEG XL extra channels");
+      if (info.alpha_bits) {
+        Precision alpha{info.alpha_bits, info.alpha_exponent_bits};
+        layoutFor(alpha);
+        require(bool(alpha.exponent) == bool(seq.precision.exponent),
+                "Mixed integer and floating-point JPEG XL");
+        if (alpha.exponent) {
+          if (alpha.bits > seq.precision.bits)
+            seq.precision = alpha;
+        } else if (alpha.bits != seq.precision.bits) {
+          // Unsigned samples of n bits have denominator 2^n-1. A common
+          // multiple of both bit depths represents each channel exactly.
+          mixedInteger = true;
+          auto bits = std::lcm(info.bits_per_sample, alpha.bits);
+          if (bits <= 24)
+            seq.precision.bits = bits;
+        }
+      }
       if (info.have_animation) {
         require(info.animation.tps_numerator &&
                     info.animation.tps_denominator &&
@@ -36,12 +75,21 @@ void decodeJxl(Sequence &seq, const Bytes &b) {
       if (JxlDecoderGetColorAsEncodedProfile(d,
                                              JXL_COLOR_PROFILE_TARGET_ORIGINAL,
                                              &profile) == JXL_DEC_SUCCESS) {
-        require(profile.transfer_function == JXL_TRANSFER_FUNCTION_SRGB &&
-                    profile.white_point == JXL_WHITE_POINT_D65 &&
+        require(profile.white_point == JXL_WHITE_POINT_D65 &&
                     (profile.color_space == JXL_COLOR_SPACE_GRAY ||
-                     (profile.color_space == JXL_COLOR_SPACE_RGB &&
-                      profile.primaries == JXL_PRIMARIES_SRGB)),
-                "Non-sRGB JPEG XL");
+                     profile.color_space == JXL_COLOR_SPACE_RGB),
+                "Unsupported JPEG XL color model");
+        seq.color.transfer = uint32_t(profile.transfer_function);
+        if (profile.color_space == JXL_COLOR_SPACE_RGB) {
+          require(profile.primaries == JXL_PRIMARIES_SRGB ||
+                      profile.primaries == JXL_PRIMARIES_2100 ||
+                      profile.primaries == JXL_PRIMARIES_P3,
+                  "Custom JPEG XL primaries");
+          seq.color.primaries = profile.primaries == JXL_PRIMARIES_P3
+                                    ? 12
+                                    : uint32_t(profile.primaries);
+        }
+        seq.color.validate();
       } else {
         size_t size = 0;
         require(info.uses_original_profile &&
@@ -55,14 +103,52 @@ void decodeJxl(Sequence &seq, const Bytes &b) {
                   d, JXL_COLOR_PROFILE_TARGET_ORIGINAL, seq.icc.data(), size) ==
               JXL_DEC_SUCCESS);
       }
+      if (info.intensity_target != defaultIntensity(seq.color.transfer) ||
+          info.min_nits != 0 || info.relative_to_max_display ||
+          info.linear_below != 0) {
+        seq.color.intensity = floatBits(info.intensity_target);
+        seq.color.minimum = floatBits(info.min_nits);
+        seq.color.relative = uint32_t(info.relative_to_max_display);
+        seq.color.linear = floatBits(info.linear_below);
+      }
     } else if (s == JXL_DEC_FRAME) {
       check(JxlDecoderGetFrameHeader(d, &header) == JXL_DEC_SUCCESS);
     } else if (s == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
       seq.bound(info.xsize, info.ysize, seq.frames.size() + 1);
-      im.init(info.xsize, info.ysize);
-      check(JxlDecoderSetImageOutBuffer(d, &layout, im.data.data(),
-                                        im.data.size()) == JXL_DEC_SUCCESS);
+      im.init(info.xsize, info.ysize, seq.precision);
+      auto layout = layoutFor(seq.precision);
+      if (mixedInteger) {
+        check(uint64_t(info.xsize) * info.ysize <= maxRawBytes / 16,
+              "Mixed-depth decode byte limit exceeded");
+        layout.data_type = JXL_TYPE_FLOAT;
+        mixed.resize(size_t(info.xsize) * info.ysize * 4);
+        check(JxlDecoderSetImageOutBuffer(d, &layout, mixed.data(),
+                                          mixed.size() * sizeof(float)) ==
+              JXL_DEC_SUCCESS);
+      } else {
+        check(JxlDecoderSetImageOutBuffer(d, &layout, im.data.data(),
+                                          im.data.size()) == JXL_DEC_SUCCESS);
+        if (!seq.precision.exponent && seq.precision.bits <= 16)
+          check(JxlDecoderSetImageOutBitDepth(d, &nativeCodes) ==
+                JXL_DEC_SUCCESS);
+      }
     } else if (s == JXL_DEC_FULL_IMAGE) {
+      if (mixedInteger) {
+        const auto peak = seq.precision.peak(), size = seq.precision.bytes();
+        for (size_t i = 0; i < mixed.size(); ++i) {
+          auto bits = i % 4 == 3 ? info.alpha_bits : info.bits_per_sample;
+          auto original = (1u << bits) - 1,
+               code = recoverCode(mixed[i], original);
+          require(uint64_t(code) * peak % original == 0,
+                  "No exact common JPEG XL sample precision");
+          put(im.data.data() + i * size, size, scaled(code, original, peak));
+        }
+      } else if (!seq.precision.exponent && seq.precision.bits > 16) {
+        for (size_t off = 0; off < im.data.size(); off += 4) {
+          auto p = im.data.data() + off;
+          put(p, 4, recoverCode(bitsFloat(sample(p, 4)), seq.precision.peak()));
+        }
+      }
       check(!im.data.empty());
       seq.frames.push_back(std::move(im));
       if (info.have_animation)
@@ -104,11 +190,25 @@ Bytes encodeJxl(const Sequence &seq, int preset) {
   JxlEncoderInitBasicInfo(&info);
   info.xsize = im.w;
   info.ysize = im.h;
-  info.bits_per_sample = 8;
+  auto layout = layoutFor(seq.precision);
+  require(!seq.color.lights() && (seq.icc.empty() || seq.color.srgb()),
+          "Incompatible JPEG XL color metadata");
+  if (seq.precision.bits > 16 || seq.precision.exponent ||
+      seq.frames.size() > 256)
+    ok(JxlEncoderSetCodestreamLevel(enc, 10));
+  info.bits_per_sample = seq.precision.bits;
+  info.exponent_bits_per_sample = seq.precision.exponent;
+  if (seq.color.tone()) {
+    info.intensity_target = bitsFloat(seq.color.intensity);
+    info.min_nits = bitsFloat(seq.color.minimum);
+    info.linear_below = bitsFloat(seq.color.linear);
+    info.relative_to_max_display = seq.color.relative;
+  }
   info.uses_original_profile = JXL_TRUE;
   { // The input pixel layout always carries an alpha channel.
     info.num_extra_channels = 1;
-    info.alpha_bits = 8;
+    info.alpha_bits = info.bits_per_sample;
+    info.alpha_exponent_bits = info.exponent_bits_per_sample;
   }
 
   uint32_t hz = seq.frequency();
@@ -124,15 +224,24 @@ Bytes encodeJxl(const Sequence &seq, int preset) {
   else {
     JxlColorEncoding profile;
     JxlColorEncodingSetToSRGB(&profile, JXL_FALSE);
+    profile.primaries = seq.color.primaries == 12
+                            ? JXL_PRIMARIES_P3
+                            : JxlPrimaries(seq.color.primaries);
+    profile.transfer_function = JxlTransferFunction(seq.color.transfer);
     ok(JxlEncoderSetColorEncoding(enc, &profile));
   }
   auto settings = JxlEncoderFrameSettingsCreate(enc, nullptr);
   check(settings);
   ok(JxlEncoderSetFrameLossless(settings, JXL_TRUE));
+  if (!seq.precision.exponent && seq.precision.bits <= 16)
+    ok(JxlEncoderSetFrameBitDepth(settings, &nativeCodes));
   auto option = [&](JxlEncoderFrameSettingId key, int v) {
     ok(JxlEncoderFrameSettingsSetOption(settings, key, v));
   };
-  option(JXL_ENC_FRAME_SETTING_EFFORT, preset > 9 ? 7 : preset);
+  int effort = preset > 9 ? 7 : preset;
+  // The fast float32 path in libjxl may fail at sign transitions.
+  option(JXL_ENC_FRAME_SETTING_EFFORT,
+         seq.precision.bits == 32 ? std::max(5, effort) : effort);
   option(JXL_ENC_FRAME_SETTING_KEEP_INVISIBLE, 1);
   if (preset == 10)
     option(JXL_ENC_FRAME_SETTING_PATCHES, 1);
@@ -144,6 +253,13 @@ Bytes encodeJxl(const Sequence &seq, int preset) {
   }
   if (preset == 13)
     option(JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR, 0);
+  // A 32-bit float uses every bit of a modular code. A color transform
+  // across opposite signs can exceed the intermediate signed range.
+  if (seq.precision.bits == 32) {
+    option(JXL_ENC_FRAME_SETTING_MODULAR_COLOR_SPACE, 0);
+    option(JXL_ENC_FRAME_SETTING_PALETTE_COLORS, 0);
+    option(JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR, 0);
+  }
 
   for (size_t i = 0; i < seq.frames.size(); ++i) {
     if (seq.animated()) {
@@ -153,7 +269,21 @@ Bytes encodeJxl(const Sequence &seq, int preset) {
       ok(JxlEncoderSetFrameHeader(settings, &header));
     }
     auto &bytes = seq.frames[i].data;
-    ok(JxlEncoderAddImageFrame(settings, &layout, bytes.data(), bytes.size()));
+    if (!seq.precision.exponent && seq.precision.bits > 16) {
+      Bytes packed(bytes.size());
+      auto peak = seq.precision.peak();
+      for (size_t off = 0; off < bytes.size(); off += 4) {
+        auto code = sample(bytes.data() + off, 4);
+        auto value = float(double(code) / peak);
+        require(recoverCode(value, peak) == code,
+                "Integer cannot be transmitted exactly");
+        put(packed.data() + off, 4, floatBits(value));
+      }
+      ok(JxlEncoderAddImageFrame(settings, &layout, packed.data(),
+                                 packed.size()));
+    } else
+      ok(JxlEncoderAddImageFrame(settings, &layout, bytes.data(),
+                                 bytes.size()));
   }
   return finishJxl(enc);
 }
