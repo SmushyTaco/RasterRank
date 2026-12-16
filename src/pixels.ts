@@ -74,7 +74,15 @@ export async function readInput(input: ImageInput, o: CodecOptions): Promise<Buf
  * @returns Detected format.
  */
 export function detect(b: Buffer): ImageFormat {
-  if (b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "png";
+  if (b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+    for (let i = 8; i + 12 <= b.length; i += 12 + b.readUInt32BE(i)) {
+      const type = b.toString("latin1", i + 4, i + 8);
+      if (type === "acTL") return "apng";
+      if (type === "IDAT") break;
+    }
+    return "png";
+  }
+  if (/^GIF8[79]a$/.test(b.toString("latin1", 0, 6))) return "gif";
   if (b[0] === 255 && b[1] === 216) return "jpeg";
   if (
     b[0] === 255 && b[1] === 10 ||
@@ -86,34 +94,17 @@ export function detect(b: Buffer): ImageFormat {
   }
   throw new UnsupportedImageError("Unknown or unsupported input image");
 }
-/** Refuse profiles, orientation and auxiliary frames that would change rendering on conversion.
- * @param b - Source file bytes.
- * @param format - File format identifier.
- */
-function checkContainer(b: Buffer, format: ImageFormat): void {
-  if (
-    format === "jpeg" &&
-    (b.includes("Exif\0\0") || b.includes("ICC_PROFILE\0") || b.includes("MPF\0"))
-  ) throw new UnsupportedImageError("JPEG with orientation, profile or multiple pictures");
-  if (format === "webp" && b.toString("ascii", 12, 16) === "VP8X" && ((b[20] ?? 0) & 42) !== 0) {
-    throw new UnsupportedImageError("WebP with ICC, EXIF or animation");
-  }
-  if (format === "jxl" && b[0] === 0 && (b.includes("Exif") || b.includes("brob"))) {
-    throw new UnsupportedImageError("JPEG XL with protected boxes");
-  }
-}
 /** Validate and decode a supported source.
  * @param data - Encoded source bytes.
  * @param format - File format identifier.
  * @param o - Limits and behavior for this request.
- * @returns The single supported frame.
+ * @returns All displayed frames with normalized playback and color information.
  */
 export async function sourcePixels(
   data: Buffer,
   format: ImageFormat,
   o: CodecOptions,
 ): Promise<DecodedImage> {
-  checkContainer(data, format);
   return await decodeNative(format, data, o);
 }
 /** Compare geometry and all four channels. Count a differing pixel only once.
@@ -123,12 +114,28 @@ export async function sourcePixels(
  */
 export function compare(a: DecodedImage, b: DecodedImage): VerificationResult {
   const dimensionsMatch = a.width === b.width && a.height === b.height;
-  if (!dimensionsMatch || b.data.length !== a.data.length) {
+  const frames = a.animation?.delays, other = b.animation?.delays;
+  const frameCountMatches = frames?.length === other?.length;
+  const timingMatches = frameCountMatches && (!frames || frames.every((t, i) => {
+    const next = other?.[i];
+    return !!next && next.numerator === t.numerator && next.denominator === t.denominator;
+  }));
+  const loopCountMatches = a.animation?.plays === b.animation?.plays;
+  const colorSpaceMatches = a.icc ? !!b.icc && Buffer.from(a.icc).equals(b.icc) : !b.icc;
+  const posterMatches = a.poster ? !!b.poster && Buffer.from(a.poster).equals(b.poster) : !b.poster;
+  const metadata = {
+    posterMatches,
+    frameCountMatches,
+    timingMatches,
+    loopCountMatches,
+    colorSpaceMatches,
+    dimensionsMatch,
+  };
+  if (!dimensionsMatch || !frameCountMatches || b.data.length !== a.data.length) {
     return {
       identical: false,
-      dimensionsMatch,
+      ...metadata,
       alphaMatches: false,
-      colorSpaceMatches: true,
       changedPixels: null,
     };
   }
@@ -144,18 +151,18 @@ export function compare(a: DecodedImage, b: DecodedImage): VerificationResult {
     }
   }
   return {
-    identical: changedPixels === 0,
+    identical: changedPixels === 0 && posterMatches && timingMatches && loopCountMatches &&
+      colorSpaceMatches,
     changedPixels,
     alphaMatches,
-    dimensionsMatch,
-    colorSpaceMatches: true,
+    ...metadata,
   };
 }
-/** Compare two image files or buffers using their decoded sRGB samples.
+/** Compare two image files or buffers using all rendered frames, timing, loop counts and profiles.
  * @param left - Reference file or bytes.
  * @param right - Candidate file or bytes.
  * @param options - Settings for this operation.
- * @returns Pixel, dimension and alpha comparison.
+ * @returns Sample, geometry, profile and playback comparison.
  * @throws When input decoding fails or the requested resource limits are exceeded.
  */
 export async function verify(

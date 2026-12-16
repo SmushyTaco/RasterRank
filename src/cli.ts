@@ -3,7 +3,9 @@
 import { argv, env } from "node:process";
 import process from "node:process";
 import { appendFile, stat } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { basename, extname, resolve } from "node:path";
+import { saveBytes } from "./core.js";
+import { recompressJpeg, reconstructJpeg } from "./jpeg.js";
 import { parseArgs } from "node:util";
 import {
   clearCache,
@@ -12,7 +14,6 @@ import {
   formatReport,
   formats,
   getAvailableCodecs,
-  type NativeFormat,
   optimizeDirectory,
   rank,
   type Report,
@@ -21,13 +22,15 @@ import {
 /** Command reference shown by --help. */
 const help = `RasterRank • pixel-verified lossless image ranking
   rasterrank <optimize|rank|analyze|benchmark> <path> [flags]
+  rasterrank recompress-jpeg <photo.jpg> [--output directory]
+  rasterrank reconstruct-jpeg <photo.jxl> [--output directory]
   rasterrank doctor
   rasterrank cache clear [--cache directory]
 
 --output <directory>     Default: ./rasterrank-output
 --mode smallest|compatible|all
---formats webp,avif,jxl,png
---baseline png|jpeg|webp|avif|jxl
+--formats webp,avif,jxl,png,apng   PNG selects APNG for animations
+--baseline png|apng|gif|jpeg|webp|avif|jxl
 --effort fast|balanced|high|maximum|exhaustive
 --cache <directory>     Opt into persistent caching
 --concurrency <jobs>    Directory workers (auto by default)
@@ -35,6 +38,7 @@ const help = `RasterRank • pixel-verified lossless image ranking
 --timeout <ms>          Deadline per codec invocation
 --exclude <glob>        Repeatable relative path pattern
 --metadata essential|preserve|strip
+--no-jpeg-recompression  Skip the reversible JPEG XL trial in rankings
 --report text|json|markdown
 --summary               Append to GITHUB_STEP_SUMMARY
 --strict                Fail instead of skipping a candidate
@@ -71,6 +75,8 @@ async function single(options: DirectoryOptions): Promise<Report> {
       format: item.format,
       size: item.size,
       cached: item.cached,
+      frameCount: item.frameCount,
+      jpegReconstructible: item.jpegReconstructible,
       ...(file ? { path: file } : {}),
     });
   }
@@ -115,6 +121,7 @@ async function main(): Promise<void> {
       summary: { type: "boolean" },
       strict: { type: "boolean" },
       "dry-run": { type: "boolean" },
+      "no-jpeg-recompression": { type: "boolean" },
     },
   });
   if (v.help || !command) {
@@ -131,7 +138,12 @@ async function main(): Promise<void> {
     await clearCache(v.cache);
     return;
   }
-  if (!input || extra || !["optimize", "rank", "analyze", "benchmark"].includes(command)) {
+  if (
+    !input || extra ||
+    !["optimize", "rank", "analyze", "benchmark", "recompress-jpeg", "reconstruct-jpeg"].includes(
+      command,
+    )
+  ) {
     throw new Error(help);
   }
   const options: DirectoryOptions = {
@@ -143,8 +155,10 @@ async function main(): Promise<void> {
       "compatible",
       "all",
     ]),
-    formats: v.formats?.split(",").map((f) => choice<NativeFormat>(f, formats)) ?? formats,
-    ...(v.baseline ? { baseline: choice(v.baseline, [...formats, "jpeg"] as const) } : {}),
+    formats: v.formats?.split(",").map((f) => choice(f, [...formats, "apng"] as const)) ?? formats,
+    ...(v.baseline
+      ? { baseline: choice(v.baseline, [...formats, "apng", "gif", "jpeg"] as const) }
+      : {}),
     effort: choice<Effort>(v.effort ?? "balanced", [
       "fast",
       "balanced",
@@ -153,6 +167,7 @@ async function main(): Promise<void> {
       "exhaustive",
     ]),
     metadata: choice(v.metadata ?? "essential", ["essential", "strip", "preserve"]),
+    jpegRecompression: !v["no-jpeg-recompression"],
     strict: v.strict ?? false,
     cache: v.cache ?? false,
     exclude: v.exclude ?? [],
@@ -160,6 +175,17 @@ async function main(): Promise<void> {
     memoryLimitMB: Number(v.memory ?? 512),
     timeoutMs: Number(v.timeout ?? 60000),
   };
+  if (command === "recompress-jpeg" || command === "reconstruct-jpeg") {
+    const restore = command === "reconstruct-jpeg";
+    const data = await (restore ? reconstructJpeg : recompressJpeg)(input, options);
+    const output = resolve(
+      options.output,
+      basename(input, extname(input)) + (restore ? ".jpg" : ".jxl"),
+    );
+    if (!options.dryRun) await saveBytes(output, data);
+    console.log(JSON.stringify({ bytes: data.length, ...(options.dryRun ? {} : { output }) }));
+    return;
+  }
   const style = choice(v.report ?? "text", ["text", "json", "markdown"]);
   const report = (await stat(input)).isDirectory()
     ? await optimizeDirectory(options)

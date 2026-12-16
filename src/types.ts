@@ -10,19 +10,39 @@ export const formats: readonly ["webp", "avif", "jxl", "png"] = [
 ] as const;
 /** A built-in encoder name. */
 export type NativeFormat = typeof formats[number];
-/** Native formats, JPEG originals and namespaced user codecs. */
-export type ImageFormat = NativeFormat | "jpeg" | `x-${string}`;
+/** Native formats, animated PNG, original-only formats and namespaced extensions. */
+export type ImageFormat = NativeFormat | "apng" | "gif" | "jpeg" | `x-${string}`;
 /** A local file name or its encoded bytes. */
 export type ImageInput = string | Uint8Array;
 /** Search budgets. Every setting is lossless. */
 export type Effort = "fast" | "balanced" | "high" | "maximum" | "exhaustive";
-/** A single static, unpremultiplied 8-bit sRGB image. */
+/** Exact frame delay in seconds, stored as a reduced fraction. */
+export interface FrameDelay {
+  /** Duration in units of the denominator. */
+  readonly numerator: number;
+  /** Units per second, always positive. */
+  readonly denominator: number;
+}
+/** Playback metadata for the complete, composited frames of an animation. */
+export interface Animation {
+  /** Total plays. Zero means infinite looping. */
+  readonly plays: number;
+  /** Display time for each frame in presentation order. */
+  readonly delays: readonly FrameDelay[];
+}
+/** Straight RGBA8 samples in sRGB or the accompanying RGB profile. */
 export interface DecodedImage {
   /** Horizontal size in pixels. */
   readonly width: number;
   /** Vertical size in pixels. */
   readonly height: number;
-  /** Exactly four bytes per pixel in RGBA order, including hidden colors. */
+  /** Distinct fallback canvas shown by readers without APNG playback. */
+  readonly poster?: Uint8Array;
+  /** Optional original ICC profile, preserved byte for byte. */
+  readonly icc?: Uint8Array;
+  /** Per-frame playback information. Absent on still images. */
+  readonly animation?: Animation;
+  /** Full canvases in order, four bytes per pixel including hidden colors. */
   readonly data: Uint8Array;
 }
 /** Controls passed to each encoder and decoder. */
@@ -61,7 +81,7 @@ export interface ImageCodec {
     image: DecodedImage,
     options: CodecOptions,
   ): Promise<Uint8Array> | AsyncIterable<Uint8Array>;
-  /** Decode a candidate back into unassociated sRGB pixels.
+  /** Decode a candidate back into unassociated RGBA pixels with the original profile.
    * @param input - Bytes to process.
    * @param options - Settings for this operation.
    * @returns Decoded RGBA samples.
@@ -70,8 +90,10 @@ export interface ImageCodec {
 }
 /** Shared configuration for lossless optimization. */
 export interface Options {
-  /** Encoders to try. Defaults to all native formats plus provided extensions. */
-  readonly formats?: readonly Exclude<ImageFormat, "jpeg">[];
+  /** Encoders to try. PNG selects APNG for animations. Defaults to all native formats plus extensions. */
+  readonly formats?: readonly Exclude<ImageFormat, "jpeg" | "gif">[];
+  /** Try reversible JPEG XL transcoding for JPEG inputs. Disabled by metadata stripping. */
+  readonly jpegRecompression?: boolean;
   /** Search effort. Defaults to balanced. */
   readonly effort?: Effort;
   /** Include the input in rankings. Optimization always retains the original on a tie. */
@@ -86,7 +108,7 @@ export interface Options {
   readonly strict?: boolean;
   /** Time limit for each native encoding or decoding operation. */
   readonly timeoutMs?: number;
-  /** Maximum source pixel count, bounded by memoryLimitMB. */
+  /** Maximum total pixel count across displayed frames, bounded by memoryLimitMB. */
   readonly maxPixels?: number;
   /** Estimated memory budget per operation in MiB, shared across directory workers. */
   readonly memoryLimitMB?: number;
@@ -117,6 +139,12 @@ export interface RankedImage {
   readonly width: number;
   /** Image height in pixels. */
   readonly height: number;
+  /** Number of displayed frames, including the single frame of a still. */
+  readonly frameCount: number;
+  /** Verified loop count and exact frame delays, when animated. */
+  readonly animation?: Animation;
+  /** True for JPEG XL entries verified to reconstruct the original JPEG bytes. */
+  readonly jpegReconstructible: boolean;
   /** A defensive copy of the encoded data. */
   readonly data: Uint8Array;
   /** True if this entry is the input itself. */
@@ -146,15 +174,23 @@ export interface Ranking extends ReadonlyArray<RankedImage> {
 }
 /** A direct RGBA comparison of decoded, supported images. */
 export interface VerificationResult {
-  /** True only for matching geometry and samples. */
+  /** True only for matching geometry, samples, profiles and playback. */
   readonly identical: boolean;
-  /** Number of differing pixels, or null for unequal dimensions. */
+  /** Differing pixels across frames, or null when geometry or frame counts differ. */
   readonly changedPixels: number | null;
   /** True for equal widths and heights. */
   readonly dimensionsMatch: boolean;
   /** True when all alpha samples match at the same coordinates. */
   readonly alphaMatches: boolean;
-  /** Both inputs were accepted as sRGB. Unsupported profiles throw before comparison. */
+  /** True when both static fallback canvases match. */
+  readonly posterMatches: boolean;
+  /** Both images have the same frame count and agree on still versus animation. */
+  readonly frameCountMatches: boolean;
+  /** All corresponding rational frame delays match. */
+  readonly timingMatches: boolean;
+  /** Both sequences play the same number of times. */
+  readonly loopCountMatches: boolean;
+  /** True for identical ICC bytes or two implicit sRGB profiles. */
   readonly colorSpaceMatches: boolean;
 }
 /** Version information for a detected codec. */
@@ -193,6 +229,10 @@ export interface CandidateSummary {
   readonly size: number;
   /** Whether the verified bytes came from the cache. */
   readonly cached: boolean;
+  /** Number of displayed frames. */
+  readonly frameCount: number;
+  /** Whether this candidate can restore the original JPEG bytes. */
+  readonly jpegReconstructible: boolean;
   /** Saved file, omitted for candidates left out of the output. */
   readonly path?: string;
 }

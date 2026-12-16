@@ -2,7 +2,7 @@
 import { Buffer } from "node:buffer";
 import { crc32, deflateSync } from "node:zlib";
 /** Build one PNG chunk with a real checksum. */
-function chunk(type, body) {
+export function chunk(type, body) {
   const data = Buffer.concat([Buffer.from(type), body]);
   const bytes = Buffer.alloc(data.length + 8);
   bytes.writeUInt32BE(body.length);

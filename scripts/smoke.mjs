@@ -17,6 +17,9 @@ try {
   const tar = (name) => resolve("release/" + name + "-" + pkg.version + ".tgz");
   writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}');
   writeFileSync(join(dir, "test.png"), png(33, 97, true));
+  for (const name of ["sequence.gif", "reference.jpg"]) {
+    writeFileSync(join(dir, name), readFileSync(join("tests/data", name)));
+  }
   exec([
     env.npm_execpath,
     "install",
@@ -30,7 +33,12 @@ try {
   exec([
     "--input-type=module",
     "-e",
-    `import {rank} from 'rasterrank';
+    `import {rank, recompressJpeg,reconstructJpeg} from 'rasterrank';
+  import {readFileSync} from "node:fs";
+  const jpeg=readFileSync("reference.jpg");
+  if(!jpeg.equals(await reconstructJpeg(await recompressJpeg(jpeg))))throw new Error("JPEG mismatch");
+  const r=await rank("sequence.gif",{strict:true,effort:"fast"});
+  if(r.length!==5||r.some(x=>x.frameCount!==4))throw new Error("Missing animation codec");
   import 'rasterrank/astro'; import 'rasterrank/vite'; import 'rasterrank/html';import 'rasterrank/codecs';
   if((await rank('test.png',{strict:true})).length!==4)throw new Error('Invalid package')`,
   ]);

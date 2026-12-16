@@ -2,7 +2,7 @@
  * @packageDocumentation
  */
 // @deno-types="../dist/index.d.ts"
-import { rank, verify } from "../dist/index.js";
+import { rank, recompressJpeg, reconstructJpeg, verify } from "../dist/index.js";
 import { png } from "./fixtures.mjs";
 /** Generated input with alpha. */
 const input: Uint8Array = png(48, 21, true);
@@ -11,5 +11,22 @@ const ranked = await rank(input, { strict: true, effort: "fast" });
 if (ranked.length !== 4) throw new Error("Missing lossless encoder");
 for (const item of ranked) {
   if (!(await verify(input, item.data)).identical) throw new Error("Deno verification failure");
+}
+/** Check playback metadata in the Deno runtime. */
+const animation = await rank("tests/data/sequence.gif", {
+  strict: true,
+  effort: "fast",
+  includeOriginal: false,
+});
+if (
+  animation.length !== 4 ||
+  animation.some((item) => item.frameCount !== 4 || item.animation?.plays !== 3)
+) throw new Error("Animation verification failed");
+/** Reconstruct the reference JPEG through Deno's native subprocess bridge. */
+const original = await Deno.readFile("tests/data/reference.jpg");
+/** Restored stream including the original JPEG markers. */
+const restored = await reconstructJpeg(await recompressJpeg(original));
+if (original.length !== restored.length || original.some((v, i) => v !== restored[i])) {
+  throw new Error("JPEG recovery failed");
 }
 console.log("Deno verified " + ranked.map((r) => r.format).join(", "));

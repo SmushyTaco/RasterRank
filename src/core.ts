@@ -4,6 +4,7 @@
 import { Buffer } from "node:buffer";
 import { basename, extname, resolve } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { recompressJpeg, reconstructJpeg } from "./jpeg.js";
 import { nativeCodec } from "./codecs.js";
 import { cached, cacheFile, digest, remember } from "./cache.js";
 import { compare, detect, limits, readInput, sourcePixels } from "./pixels.js";
@@ -45,6 +46,7 @@ export async function saveBytes(path: string, bytes: Uint8Array): Promise<string
  * @param format - File format identifier.
  * @param hit - Whether the cache supplied the result.
  * @param codec - Encoder and decoder implementation.
+ * @param jpegReconstructible - Whether the input JPEG was recovered exactly.
  * @returns A verified result with a save method.
  */
 function entry(
@@ -55,6 +57,7 @@ function entry(
   format: ImageFormat,
   hit = false,
   codec?: ImageCodec,
+  jpegReconstructible = false,
 ): RankedImage {
   const extension = codec?.extension ?? format;
   const size = bytes.length;
@@ -69,6 +72,9 @@ function entry(
     savingsPercentage: 100 * bytesSaved / originalSize,
     width: pixels.width,
     height: pixels.height,
+    frameCount: pixels.animation?.delays.length ?? 1,
+    ...(pixels.animation ? { animation: pixels.animation } : {}),
+    jpegReconstructible,
     isOriginal: !codec,
     cached: hit,
     /** Return independent copies so edits cannot corrupt future saves. */
@@ -96,7 +102,9 @@ function ranking(entries: RankedImage[], original: RankedImage, warnings: string
        * @returns Cheapest entries first, ending with the requested baseline.
        */
       fallbacks(options: FallbackOptions = {}) {
-        const last = options.baseline ?? original.format;
+        const last = options.baseline === "png" && original.animation
+          ? "apng"
+          : options.baseline ?? original.format;
         const base = result.find((x) => x.format === last) ??
           (last === original.format ? original : undefined);
         if (!base) throw new Error("Missing fallback format " + last);
@@ -114,6 +122,8 @@ interface Candidate {
   bytes: Uint8Array;
   /** Whether those bytes were recovered from the cache. */
   hit: boolean;
+  /** Whether reversible JPEG recompression won the JPEG XL comparison. */
+  reversible: boolean;
 }
 /** Try one format, checking every trial against the unmodified input and retaining its smallest valid output.
  * @param codec - Encoder and decoder implementation.
@@ -122,6 +132,7 @@ interface Candidate {
  * @param settings - Resolved resource limits.
  * @param hash - SHA-256 of the source.
  * @param warn - Receives recoverable failures.
+ * @param jpeg - Optional input JPEG for a reversible JPEG XL trial.
  * @returns Best valid encoding or undefined if none passed.
  */
 async function compete(
@@ -131,6 +142,7 @@ async function compete(
   settings: CodecOptions,
   hash: string,
   warn: (s: string) => void,
+  jpeg?: Buffer,
 ): Promise<Candidate | undefined> {
   if (!/^[a-z0-9]+$/i.test(codec.extension) || !/^image\/[a-z0-9.+-]+$/i.test(codec.mimeType)) {
     throw new Error("Unsafe codec metadata");
@@ -147,16 +159,45 @@ async function compete(
     const candidate = await cached(file, settings.memoryBytes / 3);
     if (candidate) {
       try {
-        if (await matches(candidate)) return { bytes: candidate, hit: true };
+        if (await matches(candidate)) {
+          let reversible = false;
+          if (jpeg && candidate[0] === 0) {
+            try {
+              reversible = jpeg.equals(await reconstructJpeg(candidate, o));
+            } catch {
+              settings.signal?.throwIfAborted();
+            }
+          }
+          return { bytes: candidate, hit: true, reversible };
+        }
       } catch {
         settings.signal?.throwIfAborted();
       }
     }
   }
   let best: Uint8Array | undefined;
-  let complete = true;
+  let complete = true, reversible = false;
+  if (jpeg) {
+    // Reconstructed coefficients do not guarantee the two decoders round alike.
+    // Only offer a transcode when BOTH the JPEG bytes and displayed pixels match.
+    try {
+      const xl = await recompressJpeg(jpeg, o);
+      if (await matches(xl)) {
+        best = xl;
+        reversible = true;
+      }
+    } catch {
+      settings.signal?.throwIfAborted();
+      // Unsupported JPEG coding modes still have the ordinary RGBA path.
+    }
+  }
   const protect = o.codecs?.includes(codec)
-    ? { ...pixels, data: new Uint8Array(pixels.data) }
+    ? {
+      ...pixels,
+      data: new Uint8Array(pixels.data),
+      ...(pixels.poster ? { poster: new Uint8Array(pixels.poster) } : {}),
+      ...(pixels.icc ? { icc: new Uint8Array(pixels.icc) } : {}),
+    }
     : pixels;
   const encoded = await codec.encode(protect, settings);
   const candidates = encoded instanceof Uint8Array ? [encoded] : encoded;
@@ -168,7 +209,10 @@ async function compete(
       warn(codec.name + ": verification failed");
       continue;
     }
-    if (!best || bytes.length < best.length) best = bytes;
+    if (!best || bytes.length < best.length) {
+      best = bytes;
+      reversible = false;
+    }
   }
   if (!best) return;
   if (o.cache && complete) {
@@ -178,7 +222,7 @@ async function compete(
       warn("Cache write failed: " + String(error));
     }
   }
-  return { bytes: best, hit: false };
+  return { bytes: best, hit: false, reversible };
 }
 /** Rank one verified encoding per format in ascending byte order.
  * @param input - Input file path or encoded image bytes.
@@ -212,19 +256,36 @@ export async function rank(input: ImageInput, options: Options = {}): Promise<Ra
   }
   const custom = new Map(options.codecs?.map((c) => [c.name, c]));
   if (custom.size !== (options.codecs?.length ?? 0)) throw new Error("Duplicate custom codec");
-  const list = new Set<ImageFormat>(options.formats ?? [...formats, ...custom.keys()]);
+  const requested = options.formats ?? [...formats, ...custom.keys()];
+  const list = new Set<ImageFormat>(
+    requested.map((f) => pixels.animation && f === "png" ? "apng" : f),
+  );
   const hash = digest(bytes);
   for (const id of list) {
+    if (id === "apng" && !pixels.animation) continue;
     settings.signal?.throwIfAborted();
     try {
-      const codec = custom.get(id) ??
+      const codec = custom.get(id) ?? (id === "apng" ? await nativeCodec("apng") : undefined) ??
         (formats.find((f) => f === id)
           ? await nativeCodec(id as typeof formats[number])
           : undefined);
-      if (!codec || id === "jpeg") throw new Error("Unknown output format " + id);
-      const candidate = await compete(codec, pixels, options, settings, hash, warn);
+      if (!codec || id === "jpeg" || id === "gif") throw new Error("Unknown output format " + id);
+      const jpeg = format === "jpeg" && id === "jxl" && !custom.has(id) &&
+          options.jpegRecompression !== false && options.metadata !== "strip"
+        ? bytes
+        : undefined;
+      const candidate = await compete(codec, pixels, options, settings, hash, warn, jpeg);
       if (!candidate) continue;
-      const result = entry(name, candidate.bytes, bytes.length, pixels, id, candidate.hit, codec);
+      const result = entry(
+        name,
+        candidate.bytes,
+        bytes.length,
+        pixels,
+        id,
+        candidate.hit,
+        codec,
+        candidate.reversible,
+      );
       const previous = results.findIndex((x) => x.format === id);
       if (previous < 0) results.push(result);
       else if (result.size < (results[previous]?.size ?? Infinity)) results[previous] = result;

@@ -58,7 +58,19 @@ try {
         const file = join(share, dep, "copyright");
         if (existsSync(file)) copyFileSync(file, join(licenseDir, dep + ".txt"));
       }
-      for (const dep of ["aom", "libwebp", "libavif", "libjxl", "libpng", "libjpeg-turbo"]) {
+      for (
+        const dep of [
+          "giflib",
+          "lcms",
+          "zlib",
+          "aom",
+          "libwebp",
+          "libavif",
+          "libjxl",
+          "libpng",
+          "libjpeg-turbo",
+        ]
+      ) {
         assert(existsSync(join(licenseDir, dep + ".txt")), dep + " missing notice");
       }
     } else {

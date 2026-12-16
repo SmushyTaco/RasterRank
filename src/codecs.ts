@@ -152,15 +152,90 @@ export async function decodeNative(
   const raw = await invoke(
     ["decode", format, "0", String(o.maxPixels)],
     data,
-    8 + 4 * o.maxPixels,
+    24 + 8 * 65535 + 4194304 + 4 * o.maxPixels,
     o.timeoutMs,
     o.signal,
   );
-  const width = raw.readUInt32BE(), height = raw.readUInt32BE(4);
-  if (!width || !height || raw.length !== 8 + width * height * 4) {
-    throw new Error("Malformed native output");
+  const width = raw.readUInt32BE(),
+    height = raw.readUInt32BE(4),
+    count = raw.readUInt32BE(8),
+    plays = raw.readUInt32BE(12),
+    profile = raw.readUInt32BE(16);
+  const poster = raw.readUInt32BE(20);
+  const header = 24 + count * 8;
+  const area = width * height * Math.max(1, count);
+  if (
+    !area || area > o.maxPixels || count > 65535 || profile > 4194304 ||
+    poster > 1 || (poster && !count) || area + poster * width * height > o.maxPixels ||
+    raw.length !== header + profile + (area + poster * width * height) * 4
+  ) throw new Error("Malformed native output");
+  const delays = Object.freeze(Array.from({ length: count }, (_, i) => {
+    const numerator = raw.readUInt32BE(24 + i * 8), denominator = raw.readUInt32BE(28 + i * 8);
+    if (!denominator) throw new Error("Invalid animation clock");
+    return Object.freeze({ numerator, denominator });
+  }));
+  return {
+    width,
+    height,
+    data: raw.subarray(header + profile, header + profile + area * 4),
+    ...(poster ? { poster: raw.subarray(header + profile + area * 4) } : {}),
+    ...(profile ? { icc: raw.subarray(header, header + profile) } : {}),
+    ...(count ? { animation: Object.freeze({ plays, delays }) } : {}),
+  };
+}
+/** Serialize all rendered frames and their playback information for native encoding.
+ * @param image - Source sequence with optional RGB profile.
+ * @returns Bounded native request payload.
+ */
+function serialize(image: DecodedImage): Buffer {
+  const delays = image.animation?.delays ?? [];
+  const profile = image.icc?.length ?? 0;
+  if (
+    delays.length > 65535 || profile > 4194304 || (image.animation && !delays.length) ||
+    image.width * image.height * 4 * Math.max(1, delays.length) !== image.data.length
+  ) throw new Error("Invalid sequence layout");
+  if (
+    image.poster && (!image.animation || image.poster.length !== image.width * image.height * 4)
+  ) throw new Error("Invalid poster");
+  const header = 24 + 8 * delays.length;
+  const request = Buffer.allocUnsafe(
+    header + profile + image.data.length + (image.poster?.length ?? 0),
+  );
+  request.writeUInt32BE(image.width);
+  request.writeUInt32BE(image.height, 4);
+  request.writeUInt32BE(delays.length, 8);
+  request.writeUInt32BE(image.animation?.plays ?? 1, 12);
+  request.writeUInt32BE(profile, 16);
+  request.writeUInt32BE(image.poster ? 1 : 0, 20);
+  for (const [i, d] of delays.entries()) {
+    request.writeUInt32BE(d.numerator, 24 + 8 * i);
+    request.writeUInt32BE(d.denominator, 28 + 8 * i);
   }
-  return { width, height, data: raw.subarray(8) };
+  if (image.icc) request.set(image.icc, header);
+  request.set(image.data, header + profile);
+  if (image.poster) request.set(image.poster, header + profile + image.data.length);
+  return request;
+}
+/** Run the native JPEG coefficient transcoder or restore a JPEG file.
+ * @param action - Direction of the reversible operation.
+ * @param data - Original JPEG or reversible JPEG XL bytes.
+ * @param options - Work and memory limits.
+ * @returns Bytes emitted by libjxl.
+ */
+export async function jpegTransform(
+  action: "transcode" | "reconstruct",
+  data: Uint8Array,
+  options: CodecOptions,
+): Promise<Uint8Array> {
+  const effort = settings[options.effort].jxl[0] ?? 7;
+  const bound = Math.min(1073741824, Math.floor(options.memoryBytes / 3));
+  return await invoke(
+    [action, "jxl", String(action === "transcode" ? effort : bound), String(options.maxPixels)],
+    data,
+    bound,
+    options.timeoutMs,
+    options.signal,
+  );
 }
 /** Codec-specific search settings, including special modular JPEG XL trials. */
 const settings: Record<Effort, Record<NativeFormat, number[]>> = {
@@ -179,8 +254,9 @@ const settings: Record<Effort, Record<NativeFormat, number[]>> = {
  * @param name - Format identifier.
  * @returns Adapter bound to the native implementation.
  */
-export async function nativeCodec(name: NativeFormat): Promise<ImageCodec> {
-  const version = (await versions()).get(name);
+export async function nativeCodec(name: NativeFormat | "apng"): Promise<ImageCodec> {
+  const id = name === "apng" ? "png" : name;
+  const version = (await versions()).get(id);
   if (!version) throw new Error("Missing native codec " + name);
   return {
     name,
@@ -199,11 +275,11 @@ export async function nativeCodec(name: NativeFormat): Promise<ImageCodec> {
      * @returns One encoding or a stream of candidates.
      */
     async *encode(image, opts) {
-      const request = Buffer.allocUnsafe(8 + image.data.length);
-      request.writeUInt32BE(image.width);
-      request.writeUInt32BE(image.height, 4);
-      request.set(image.data, 8);
-      for (const level of settings[opts.effort][name]) {
+      if (name === "apng" && !image.animation) {
+        throw new UnsupportedImageError("APNG requires animation");
+      }
+      const request = serialize(image);
+      for (const level of settings[opts.effort][id]) {
         yield await invoke(
           ["encode", name, String(level), String(opts.maxPixels)],
           request,

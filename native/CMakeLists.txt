@@ -2,9 +2,13 @@ cmake_minimum_required(VERSION 3.22)
 project(RasterRank LANGUAGES CXX)
 add_executable(rasterrank-codec codec.cpp)
 target_compile_features(rasterrank-codec PRIVATE cxx_std_17)
+find_package(GIF REQUIRED)
+find_package(ZLIB REQUIRED)
+target_link_libraries(rasterrank-codec PRIVATE GIF::GIF ZLIB::ZLIB)
 if(DEFINED VCPKG_TARGET_TRIPLET)
   # Release runners use a pinned vcpkg manifest. libjxl has no CMake export.
   find_package(PNG REQUIRED)
+  find_package(lcms2 CONFIG REQUIRED)
   find_package(libjpeg-turbo CONFIG REQUIRED)
   find_package(WebP CONFIG REQUIRED)
   find_package(libavif CONFIG REQUIRED)
@@ -16,20 +20,21 @@ if(DEFINED VCPKG_TARGET_TRIPLET)
   else()
     message(FATAL_ERROR "Missing vcpkg libavif target")
   endif()
-  target_link_libraries(rasterrank-codec PRIVATE WebP::webp ${AVIF_TARGET} PNG::PNG
+  target_link_libraries(rasterrank-codec PRIVATE
+    WebP::webp WebP::webpdemux WebP::libwebpmux lcms2::lcms2 ${AVIF_TARGET} PNG::PNG
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg>,libjpeg-turbo::turbojpeg,libjpeg-turbo::turbojpeg-static>
     ${JXL_LIBRARY})
   if(NOT WIN32)
     find_package(Threads REQUIRED)
     find_library(JXL_CMS_LIBRARY NAMES jxl_cms REQUIRED)
     find_package(hwy CONFIG REQUIRED)
-    find_package(lcms2 CONFIG REQUIRED)
     find_package(unofficial-brotli CONFIG REQUIRED)
     target_link_libraries(rasterrank-codec PRIVATE ${JXL_CMS_LIBRARY} hwy::hwy
       unofficial::brotli::brotlidec unofficial::brotli::brotlienc lcms2::lcms2 Threads::Threads)
   endif()
 else()
   find_package(PkgConfig REQUIRED)
-  pkg_check_modules(NATIVE REQUIRED IMPORTED_TARGET libwebp libavif libjxl libpng libturbojpeg)
+  pkg_check_modules(NATIVE REQUIRED IMPORTED_TARGET
+    libwebp libwebpdemux libwebpmux lcms2 libavif libjxl libpng libturbojpeg)
   target_link_libraries(rasterrank-codec PRIVATE PkgConfig::NATIVE)
 endif()

@@ -4,7 +4,15 @@
   "builtin-baseline": "0e76439d21ed46792307e94b5b1b4c9890f5dae0",
   "dependencies": [
     "libpng",
-    "libwebp",
+    "giflib",
+    "lcms",
+    "zlib",
+    {
+      "name": "libwebp",
+      "features": [
+        "libwebpmux"
+      ]
+    },
     "libjxl",
     {
       "name": "libyuv",

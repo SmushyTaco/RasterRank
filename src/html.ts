@@ -129,7 +129,7 @@ export async function optimizeHtml(
       const url = new URL(src, "https://build.invalid" + page);
       if (url.origin !== "https://build.invalid" || !url.pathname.startsWith(base)) continue;
       const name = decodeURIComponent(url.pathname.slice(base.length));
-      if (!/\.(?:png|jpe?g|webp|avif|jxl)$/i.test(name) || excluded(name, excludes)) continue;
+      if (!/\.(?:a?png|gif|jpe?g|webp|avif|jxl)$/i.test(name) || excluded(name, excludes)) continue;
       const path = resolve(root, name);
       if (
         !inside(root, path) || !await stat(path).then((s) => s.isFile(), () => false) ||

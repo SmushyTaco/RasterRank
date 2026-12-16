@@ -145,7 +145,7 @@ test("cache survives renames and recovers from corruption", async (t) => {
   await clearCache(cache);
   assert.deepEqual(await readFile(file), a);
 });
-test("limits, malformed or animated inputs and cancellation", async () => {
+test("limits, malformed inputs and incomplete animation headers and cancellation", async () => {
   await assert.rejects(rank(png(), { maxPixels: 10 }), /limit/);
   await assert.rejects(rank(png(), { verify: false }), /verification/);
   await assert.rejects(rank(new Uint8Array([1, 2])), UnsupportedImageError);
@@ -157,7 +157,7 @@ test("batch reports, CLI dry run, exclusions, cache and isolated output", async 
   const dir = await temp(t), input = join(dir, "input"), output = join(dir, "out");
   await mkdir(join(input, "sub"), { recursive: true });
   await writeFile(join(input, "a.png"), png());
-  await writeFile(join(input, "b.gif"), Buffer.from("GIF89a"));
+  await writeFile(join(input, "b.bmp"), Buffer.from("BM"));
   await writeFile(join(input, "sub", "c.png"), png());
   const opts = { input, output, formats: ["webp"], exclude: ["**/c.png"] };
   const analysis = JSON.parse(

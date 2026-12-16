@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import type { ImageCodec, Options } from "./types.js";
 
 /** Cache schema includes the search schedule and native bridge revision. */
-const version = "rasterrank-0.1.0-v1";
+const version = "rasterrank-0.1.0-v2";
 /** Compute a portable content signature.
  * @param bytes - Data to store or fingerprint.
  * @returns Lowercase hexadecimal SHA-256.
@@ -40,6 +40,7 @@ export function cacheFile(hash: string, codec: ImageCodec, o: Options): string {
         codec.version,
         o.effort ?? "balanced",
         o.metadata ?? "essential",
+        o.jpegRecompression ?? true,
       ]),
     ) + ".bin",
   );
