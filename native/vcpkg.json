@@ -1,6 +1,6 @@
 {
   "name": "rasterrank",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "builtin-baseline": "0e76439d21ed46792307e94b5b1b4c9890f5dae0",
   "dependencies": [
     "libpng",

@@ -1,7 +1,7 @@
 {
   "name": "rasterrank",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Rank verified lossless WebP, AVIF, JPEG XL and PNG encodings by file size.",
   "license": "Apache-2.0",
   "author": "Nikan Radan",

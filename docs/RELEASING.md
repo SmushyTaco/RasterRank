@@ -33,7 +33,7 @@ For local smoke testing after the source build, run `npm run pack:native -- --lo
 ## Release procedure
 
 1. Review main, the test matrix, generated API docs and package contents. Bump the version in `package.json`, its lockfile and `native/vcpkg.json` together. Commit the reviewed version and wait for successful CI.
-2. Create a stable GitHub Release against that exact commit with a matching tag, such as `v0.1.0` for version `0.1.0`. Publishing the release triggers the workflow. Pushing a tag alone does not publish. Prereleases and manual runs only perform a dry run.
+2. Create a stable GitHub Release against that exact commit with a matching tag, such as `v1.0.0` for version `1.0.0`. Publishing the release triggers the workflow. Pushing a tag alone does not publish. Prereleases and manual runs only perform a dry run.
 3. Approve the protected deployment after reviewing the artifacts. The script verifies versions, package names, dependency links and notices before publishing anything. It publishes the main package last.
 4. Verify the registry versions, provenance and a clean `npm install rasterrank` followed by `npx rasterrank doctor`.
 
