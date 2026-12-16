@@ -34,7 +34,7 @@ for (const item of candidates.fallbacks()) await item.save("public/variants");
 | `effort` | balanced | fast, balanced, high, maximum or exhaustive |
 | `metadata` | essential | Protect rendering metadata. Preserve keeps the whole input. Strip permits removal of ancillary metadata |
 | `cache` | false | true uses .rasterrank, or supply a directory |
-| `strict` | false | Throw on codec failure or pixel mismatch. Otherwise inspect warnings or supply onWarning |
+| `strict` | false | Throw on operational errors and ordinary verification failures. Invalid optional JPEG XL group trials are discarded even in strict mode. |
 | `verify` | true | Always enforced. False is rejected |
 | `timeoutMs` | 60000 | Deadline per native invocation |
 | `maxPixels` | 40000000 | Total pixels across frames, also bounded by the memory budget |
@@ -54,7 +54,26 @@ RasterRank analyzes the samples once, then checks the exact layouts each encoder
 | `maximum` | Every compatible depth, including exact increases | Several settings per format |
 | `exhaustive` | Every compatible depth | Every setting in the configured sweep for that encoder |
 
-Use `maximum` to search all supported depths. Use `exhaustive` when additional encoder trials are worth the build time. For example, binary artwork can qualify for 26 JPEG XL layouts. With eight configured JPEG XL settings, exhaustive search can try 208 encodes for that format alone. No preset guarantees a theoretical minimum.
+Use `maximum` to search all supported depths. Use `exhaustive` when additional encoder trials are worth the build time. Binary artwork can qualify for 26 JPEG XL layouts. No preset guarantees a theoretical minimum.
+
+### Exhaustive JPEG XL search
+
+RasterRank keeps the five ordinary JPEG XL settings and compares the following combinations at libjxl effort 7 for each compatible precision.
+
+| Setting | Values |
+| --- | --- |
+| Group size | 128, 256, 512 and 1024 pixels per side |
+| Palette limit | Encoder default, 2,500, and a dynamic limit above 2,500 |
+| Predictor | Automatic and every explicit libjxl predictor ID from 0 through 15, including the two mixed modes |
+| Patch detection | Off, on and automatic |
+
+A palette represents repeated colors by their indices in a table. RasterRank counts distinct RGBA values across all rendered frames, including hidden colors under transparent pixels. Above 2,500 colors, it also tries the exact count capped at libjxl's limit of 70,913. This setting controls when the encoder can use a palette. RasterRank never reduces the number of colors to fit the table.
+
+This gives 413 encodes per precision with two palette choices and 617 with three. The float32 path requires zero prediction and disabled palettes to preserve exact samples, leaving 12 group trials plus the five ordinary settings. Caching is recommended for repeated builds.
+
+The adapter uses SHA-256 fingerprints to skip duplicate group outputs within each precision. It decodes each distinct group output and discards rejected or inexact streams. It returns the smallest verified group candidate alongside the ordinary candidates. Ranking checks the winners against the original image, including animation timing and color information.
+
+Discarding an invalid group trial is expected, even with `strict: true`. A completed search can cache its verified winner. Timeouts, crashes, resource errors and ordinary verification failures still prevent caching that incomplete search and cause strict mode to throw. Cancellation stops the search in either mode.
 
 SHA-256 cache keys include the source contents, format, implementation version, ordered precision trials, effort, metadata policy and cache revision. Hits are integrity-checked and decoded again. Use a trusted cache directory.
 

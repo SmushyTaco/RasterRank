@@ -1,7 +1,7 @@
 /** Detect image containers, enforce limits and compare decoded RGBA samples.
  * @packageDocumentation
  */
-import { compareSamples, sameColor } from "./precision.js";
+import { compare } from "./precision.js";
 import { Buffer } from "node:buffer";
 import { open } from "node:fs/promises";
 import { decodeNative, UnsupportedImageError } from "./codecs.js";
@@ -107,47 +107,6 @@ export async function sourcePixels(
   o: CodecOptions,
 ): Promise<DecodedImage> {
   return await decodeNative(format, data, o);
-}
-/** Compare geometry and all four channels. Count a differing pixel only once.
- * @param a - Reference pixels.
- * @param b - Candidate pixels.
- * @returns Per-pixel equality statistics.
- */
-export function compare(a: DecodedImage, b: DecodedImage): VerificationResult {
-  const dimensionsMatch = a.width === b.width && a.height === b.height;
-  const frames = a.animation?.delays, other = b.animation?.delays;
-  const frameCountMatches = frames?.length === other?.length;
-  const timingMatches = frameCountMatches && (!frames || frames.every((t, i) => {
-    const next = other?.[i];
-    return !!next && next.numerator === t.numerator && next.denominator === t.denominator;
-  }));
-  const loopCountMatches = a.animation?.plays === b.animation?.plays;
-  const colorSpaceMatches = sameColor(a, b);
-  const posterMatches = compareSamples(a, b, true).changedPixels === 0;
-  const metadata = {
-    posterMatches,
-    frameCountMatches,
-    timingMatches,
-    loopCountMatches,
-    colorSpaceMatches,
-    dimensionsMatch,
-  };
-  if (!dimensionsMatch || !frameCountMatches) {
-    return {
-      identical: false,
-      ...metadata,
-      alphaMatches: false,
-      changedPixels: null,
-    };
-  }
-  const { changedPixels, alphaMatches } = compareSamples(a, b);
-  return {
-    identical: changedPixels === 0 && posterMatches && timingMatches && loopCountMatches &&
-      colorSpaceMatches,
-    changedPixels,
-    alphaMatches,
-    ...metadata,
-  };
 }
 /** Compare two image files or buffers using all rendered frames, timing, loop counts and profiles.
  * @param left - Reference file or bytes.

@@ -338,3 +338,44 @@ export function* representations(
     };
   }
 }
+/** Compare geometry and all four channels. Count a differing pixel only once.
+ * @param a - Reference pixels.
+ * @param b - Candidate pixels.
+ * @returns Per-pixel equality statistics.
+ */
+export function compare(a: DecodedImage, b: DecodedImage): VerificationResult {
+  const dimensionsMatch = a.width === b.width && a.height === b.height;
+  const frames = a.animation?.delays, other = b.animation?.delays;
+  const frameCountMatches = frames?.length === other?.length;
+  const timingMatches = frameCountMatches && (!frames || frames.every((t, i) => {
+    const next = other?.[i];
+    return !!next && next.numerator === t.numerator && next.denominator === t.denominator;
+  }));
+  const loopCountMatches = a.animation?.plays === b.animation?.plays;
+  const colorSpaceMatches = sameColor(a, b);
+  const posterMatches = compareSamples(a, b, true).changedPixels === 0;
+  const metadata = {
+    posterMatches,
+    frameCountMatches,
+    timingMatches,
+    loopCountMatches,
+    colorSpaceMatches,
+    dimensionsMatch,
+  };
+  if (!dimensionsMatch || !frameCountMatches) {
+    return {
+      identical: false,
+      ...metadata,
+      alphaMatches: false,
+      changedPixels: null,
+    };
+  }
+  const { changedPixels, alphaMatches } = compareSamples(a, b);
+  return {
+    identical: changedPixels === 0 && posterMatches && timingMatches && loopCountMatches &&
+      colorSpaceMatches,
+    changedPixels,
+    alphaMatches,
+    ...metadata,
+  };
+}

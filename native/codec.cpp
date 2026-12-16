@@ -46,11 +46,17 @@ int main(int argc, char **argv) {
                 << "\n";
       return 0;
     }
-    check(argc == 6);
+    check(argc == 6 || argc == 10);
     maxRawBytes = std::stoul(argv[5]);
     check(maxRawBytes && maxRawBytes <= 1073741824u);
     string action = argv[1], format = argv[2];
     int setting = std::stoi(argv[3]);
+    JxlGroupOptions group;
+    if (argc == 10) {
+      check(action == "encode" && format == "jxl" && setting == 11);
+      group = {std::stoi(argv[6]), std::stoi(argv[7]), std::stoi(argv[8]),
+               std::stoi(argv[9])};
+    }
     maxPixels = std::stoul(argv[4]);
     check(maxPixels && maxPixels <= 268435456);
     Bytes in;
@@ -104,7 +110,7 @@ int main(int argc, char **argv) {
         else if (format == "webp")
           out = encodeWebpSequence(seq, setting);
         else if (format == "jxl")
-          out = encodeJxl(seq, setting);
+          out = encodeJxl(seq, setting, group);
         else if (format == "avif")
           out = encodeAvif(seq, setting);
         else
@@ -113,6 +119,9 @@ int main(int argc, char **argv) {
       writeBytes(out.data(), out.size());
     }
     return 0;
+  } catch (const InvalidJxlStream &e) {
+    std::cerr << e.what();
+    return 4;
   } catch (const Unsupported &e) {
     std::cerr << e.what();
     return 3;

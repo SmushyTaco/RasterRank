@@ -137,13 +137,17 @@ export interface Options {
   readonly effort?: Effort;
   /** Include the input in rankings. Optimization always retains the original on a tie. */
   readonly includeOriginal?: boolean;
-  /** Use a content-addressed disk cache. Set a directory or true for .rasterrank. */
+  /** Cache verified winners of completed searches, including those with rejected
+   * JPEG XL group trials. Set a directory or true for .rasterrank.
+   */
   readonly cache?: boolean | string;
   /** Keep rendering information, require the original file, or drop ancillary metadata. */
   readonly metadata?: "essential" | "preserve" | "strip";
   /** Verification is mandatory. This option only accepts true. */
   readonly verify?: true;
-  /** Reject missing encoders and failed candidates instead of reporting warnings. */
+  /** Throw on operational failures and ordinary verification failures.
+   * Invalid optional JPEG XL group trials are discarded in both modes.
+   */
   readonly strict?: boolean;
   /** Time limit for each native encoding or decoding operation. */
   readonly timeoutMs?: number;

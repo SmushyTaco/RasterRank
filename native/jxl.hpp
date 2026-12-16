@@ -20,8 +20,16 @@ float defaultIntensity(uint32_t transfer) {
 }
 const JxlBitDepth nativeCodes{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
 
+// Only a stream rejected by the decoder is a recoverable group trial.
+struct InvalidJxlStream : std::runtime_error {
+  InvalidJxlStream() : std::runtime_error("Invalid JPEG XL") {}
+};
+
 void decodeJxl(Sequence &seq, const Bytes &b) {
-  auto d = JxlDecoderCreate(nullptr);
+  // Rejected group trials also leave through an exception.
+  std::unique_ptr<JxlDecoder, decltype(&JxlDecoderDestroy)> decoder(
+      JxlDecoderCreate(nullptr), &JxlDecoderDestroy);
+  auto d = decoder.get();
   check(d);
   check(JxlDecoderSubscribeEvents(
             d, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FRAME |
@@ -155,10 +163,12 @@ void decodeJxl(Sequence &seq, const Bytes &b) {
         seq.delays.emplace_back(uint64_t(header.duration) *
                                     info.animation.tps_denominator,
                                 info.animation.tps_numerator);
-    } else
-      throw std::runtime_error("Invalid JPEG XL");
+    } else if (s == JXL_DEC_ERROR || s == JXL_DEC_NEED_MORE_INPUT) {
+      throw InvalidJxlStream();
+    } else {
+      throw std::runtime_error("Unexpected JPEG XL decoder status");
+    }
   }
-  JxlDecoderDestroy(d);
 }
 Bytes finishJxl(JxlEncoder *enc) {
   JxlEncoderCloseInput(enc);
@@ -179,7 +189,15 @@ Bytes finishJxl(JxlEncoder *enc) {
   return out;
 }
 
-Bytes encodeJxl(const Sequence &seq, int preset) {
+// Without explicit options the maximum preset keeps its 512-pixel groups.
+struct JxlGroupOptions {
+  int size = 2;
+  int predictor = 0;
+  int patches = -1;
+  int palette = 2500;
+};
+
+Bytes encodeJxl(const Sequence &seq, int preset, JxlGroupOptions group) {
   const auto &im = seq.first();
   auto enc = JxlEncoderCreate(nullptr);
   check(enc);
@@ -245,14 +263,23 @@ Bytes encodeJxl(const Sequence &seq, int preset) {
   option(JXL_ENC_FRAME_SETTING_KEEP_INVISIBLE, 1);
   if (preset == 10)
     option(JXL_ENC_FRAME_SETTING_PATCHES, 1);
-  if (preset == 11 || preset == 12) {
-    option(JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR, 0);
-    option(JXL_ENC_FRAME_SETTING_MODULAR_GROUP_SIZE, 3);
-    if (preset == 11)
-      option(JXL_ENC_FRAME_SETTING_PALETTE_COLORS, 2500);
+  if (preset == 11) {
+    // libjxl indexes 128 through 1024 pixels from zero. Leave automatic
+    // predictor and patch choices unset so libjxl can decide per image.
+    check(group.size >= 0 && group.size <= 3, "Invalid JPEG XL group size");
+    check(group.predictor >= -1 && group.predictor <= 15,
+          "Invalid JPEG XL predictor");
+    check(group.palette == -1 || (group.palette >= 2 && group.palette <= 70913),
+          "Invalid JPEG XL palette limit");
+    check(group.patches >= -1 && group.patches <= 1, "Invalid JPEG XL patches");
+    option(JXL_ENC_FRAME_SETTING_MODULAR_GROUP_SIZE, group.size);
+    if (group.predictor != -1)
+      option(JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR, group.predictor);
+    if (group.patches != -1)
+      option(JXL_ENC_FRAME_SETTING_PATCHES, group.patches);
+    if (group.palette != -1)
+      option(JXL_ENC_FRAME_SETTING_PALETTE_COLORS, group.palette);
   }
-  if (preset == 13)
-    option(JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR, 0);
   // A 32-bit float uses every bit of a modular code. A color transform
   // across opposite signs can exceed the intermediate signed range.
   if (seq.precision.bits == 32) {

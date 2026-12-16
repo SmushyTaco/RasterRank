@@ -3,6 +3,7 @@
  */
 import {
   analyzePrecision,
+  compare,
   precision,
   type PrecisionAnalysis,
   precisionPlan,
@@ -16,7 +17,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { recompressJpeg, reconstructJpeg } from "./jpeg.js";
 import { nativeCodec } from "./codecs.js";
 import { cached, cacheFile, digest, remember } from "./cache.js";
-import { compare, detect, limits, readInput, sourcePixels } from "./pixels.js";
+import { detect, limits, readInput, sourcePixels } from "./pixels.js";
 import {
   type CodecOptions,
   type DecodedImage,
@@ -230,7 +231,18 @@ async function compete(
       for await (const raw of candidates) {
         settings.signal?.throwIfAborted();
         const bytes = new Uint8Array(raw);
-        const result = await matches(bytes);
+        // A decoder can reject one stream while a later setting at the
+        // same precision still produces the smallest valid encoding.
+        let result: SamplePrecision | undefined;
+        try {
+          result = await matches(bytes);
+        } catch (error) {
+          settings.signal?.throwIfAborted();
+          if (o.strict) throw error;
+          complete = false;
+          warn(codec.name + ": verification failed: " + String(error));
+          continue;
+        }
         if (!result) {
           complete = false;
           warn(codec.name + ": verification failed");

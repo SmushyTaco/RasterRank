@@ -8,6 +8,7 @@ import {
   srgb,
   width as sampleWidth,
 } from "./precision.js";
+import { bestJxlGroup, InvalidJxlStream, type JxlGroupOptions } from "./jxl.js";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
@@ -107,7 +108,9 @@ async function invoke(
       clearTimeout(timer);
       if (status === 0) ok(Buffer.concat(chunks));
       else if (status === 3) fail(new UnsupportedImageError(error));
-      else fail(new Error(error || "Codec exited with " + String(reason ?? status)));
+      else if (status === 4 && args[0] === "decode" && args[1] === "jxl") {
+        fail(new InvalidJxlStream(error));
+      } else fail(new Error(error || "Codec exited with " + String(reason ?? status)));
     });
     child.stdin.on("error", (e: NodeJS.ErrnoException) => {
       if (e.code !== "EPIPE") fail(e);
@@ -374,7 +377,7 @@ const settings: Record<Effort, Record<NativeFormat, number[]>> = {
   exhaustive: {
     webp: [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
     avif: [0, 2, 3, 4, 6, 8, 9],
-    jxl: [9, 10, 11, 12, 13, 7, 5, 3],
+    jxl: [9, 10, 7, 5, 3],
     png: [2, 3, 4, 5, 1, 0],
   },
 };
@@ -398,7 +401,8 @@ export async function nativeCodec(name: NativeFormat | "apng"): Promise<ImageCod
     isAvailable() {
       return Promise.resolve(true);
     },
-    /** Stream candidates in preset order, one native invocation at a time.
+    /** Stream candidates in preset order. Exhaustive JPEG XL also yields
+     * the smallest verified modular group candidate per precision.
      * @param image - Canonical RGBA samples at the declared precision.
      * @param opts - Work limits and search preset.
      * @returns One encoding or a stream of candidates.
@@ -416,14 +420,40 @@ export async function nativeCodec(name: NativeFormat | "apng"): Promise<ImageCod
           throw new RangeError("Decoded byte limit exceeded");
         }
         const request = serialize(variant);
-        for (const level of settings[opts.effort][id]) {
-          yield await invoke(
-            ["encode", name, String(level), String(opts.maxPixels), String(rawLimit(opts))],
+        const encode = (level: number, group?: JxlGroupOptions) => {
+          const args = [
+            "encode",
+            name,
+            String(level),
+            String(opts.maxPixels),
+            String(rawLimit(opts)),
+          ];
+          if (group) {
+            args.push(
+              String(group.size),
+              String(group.predictor),
+              String(group.patches),
+              String(group.palette),
+            );
+          }
+          return invoke(
+            args,
             request,
             Math.floor(opts.memoryBytes / 3),
             opts.timeoutMs,
             opts.signal,
           );
+        };
+        for (const level of settings[opts.effort][id]) yield await encode(level);
+        if (name === "jxl" && opts.effort === "exhaustive") {
+          // Ranking checks the group winner again against the original precision.
+          const best = await bestJxlGroup(
+            variant,
+            (group) => encode(11, group),
+            adapter.decode,
+            opts,
+          );
+          if (best) yield best;
         }
       }
     },

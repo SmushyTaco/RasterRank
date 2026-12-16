@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import type { ImageCodec, Options, SamplePrecision } from "./types.js";
 
 /** Cache schema includes the search schedule and native bridge revision. */
-const version = "rasterrank-1.0.0-v1";
+const version = "rasterrank-1.0.1-v2";
 /** Compute a portable content signature.
  * @param bytes - Data to store or fingerprint.
  * @returns Lowercase hexadecimal SHA-256.

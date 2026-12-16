@@ -1,4 +1,5 @@
 /** Precision planning, independent fraction checks and verified multi-depth competitions. */
+import { bestJxlGroup, InvalidJxlStream, paletteLimit } from "../dist/jxl.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -41,10 +42,10 @@ function real(value) {
   };
 }
 /** Encode a reference without changing its precision. */
-async function original(format, image) {
+async function original(format, image, limits = options) {
   const codec = await nativeCodec(format);
   for await (
-    const bytes of codec.encode(image, { ...options, effort: "fast", fixedPrecision: true })
+    const bytes of codec.encode(image, { ...limits, effort: "fast", fixedPrecision: true })
   ) return bytes;
   throw new Error("Missing encoded reference");
 }
@@ -257,4 +258,165 @@ test("maximum and exhaustive compare every configured PNG setting across compati
     });
     assert.equal(winner.size, Math.min(...sizes));
   }
+});
+/** Generate unique opaque tuples without losing high-order bits. */
+function distinctColors(count) {
+  const data = new Uint8Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    data.set([i, i >>> 8, i >>> 16, 255], i * 4);
+  }
+  return { width: count, height: 1, ...uint(8), data };
+}
+test("palette limits count exact RGBA tuples across frames and stop at the native cap", () => {
+  for (const bits of [8, 16, 24]) {
+    const stride = bits === 8 ? 4 : bits === 16 ? 8 : 16;
+    const data = new Uint8Array(stride * 6 + 3).subarray(3);
+    data[stride] = 1; // Hidden red at zero alpha.
+    data[stride * 2 + stride / 2] = 1; // Low blue bit.
+    data[stride * 3 + 3 * stride / 4] = 1; // Alpha only.
+    data[stride * 4] = 1; // A color repeated in the other frame.
+    const image = {
+      width: 3,
+      height: 1,
+      ...uint(bits),
+      data,
+      animation: {
+        plays: 0,
+        delays: Array(2).fill({ numerator: 1, denominator: 10 }),
+      },
+    };
+    assert.equal(paletteLimit(image), 4);
+  }
+  assert.equal(paletteLimit(distinctColors(71000)), 70913);
+  assert.throws(() => paletteLimit(distinctColors(2), AbortSignal.abort()), { name: "AbortError" });
+});
+test("dynamic palettes supplement the existing settings only above 2500 colors", async () => {
+  for (const count of [2500, 2501, 4096]) {
+    const image = distinctColors(count);
+    const palettes = new Map();
+    const encode = ({ palette, predictor }) => {
+      palettes.set(palette, (palettes.get(palette) ?? 0) + 1);
+      const size = palette === 2500 ? 4 : palette === 4096 && predictor === 15 ? 2 : 8;
+      return Promise.resolve(new Uint8Array(size));
+    };
+    const best = await bestJxlGroup(image, encode, () => Promise.resolve(image), options);
+    assert.equal(best.length, count === 4096 ? 2 : 4);
+    const expected = count === 2500 ? [2500, -1] : [2500, -1, count];
+    assert.deepEqual(palettes, new Map(expected.map((n) => [n, 204])));
+  }
+});
+test("JPEG XL explores the full group matrix and keeps distinct automatic patch results", async () => {
+  const image = pixel(8, 1);
+  const trials = new Set(), decoded = new Set();
+  const encode = ({ palette, size, predictor, patches }) => {
+    trials.add([128 << size, palette, predictor, patches].join("/"));
+    // Different contents of the same size must still be checked. Most auto
+    // results duplicate patch-on, except for a single smaller valid stream.
+    if (patches === -1 && size === 3 && palette === 2500 && predictor === -1) {
+      return Promise.resolve(Uint8Array.of(10, 20, 30));
+    }
+    return Promise.resolve(Uint8Array.of(palette, size, predictor, patches === 0 ? 0 : 1));
+  };
+  const decode = (bytes) => {
+    const key = bytes.join("/");
+    assert.ok(!decoded.has(key), "Repeated verification of " + key);
+    decoded.add(key);
+    return Promise.resolve(image);
+  };
+  const winner = await bestJxlGroup(image, encode, decode, options);
+  assert.deepEqual(winner, Uint8Array.of(10, 20, 30));
+  assert.equal(decoded.size, 273);
+  assert.equal(trials.size, 408);
+  for (const size of [128, 256, 512, 1024]) {
+    for (const palette of [2500, -1]) {
+      for (let predictor = -1; predictor <= 15; predictor++) {
+        for (const patches of [0, 1, -1]) {
+          assert.ok(trials.has([size, palette, predictor, patches].join("/")));
+        }
+      }
+    }
+  }
+});
+test("float32 only runs group settings compatible with its native safeguards", async () => {
+  const image = real(0.5);
+  const trials = new Set();
+  const encode = ({ palette, size, predictor, patches }) => {
+    assert.equal(palette, -1);
+    assert.equal(predictor, 0);
+    trials.add(size + "/" + patches);
+    return Promise.resolve(Uint8Array.of(size, patches));
+  };
+  await bestJxlGroup(image, encode, () => Promise.resolve(image), options);
+  assert.equal(trials.size, 12);
+});
+test("JPEG XL rejects corrupt and inexact groups without masking operational errors", async () => {
+  const image = pixel(8, 1);
+  const encode = ({ patches }) => Promise.resolve(new Uint8Array(patches + 2));
+  const decode = (bytes) => {
+    if (bytes.length === 1) throw new InvalidJxlStream();
+    return Promise.resolve(bytes.length === 2 ? pixel(8, 2) : image);
+  };
+  const winner = await bestJxlGroup(image, encode, decode, options);
+  assert.equal(winner.length, 3);
+  const attempt = () => Promise.resolve(Uint8Array.of(1));
+  assert.equal(await bestJxlGroup(image, attempt, decode, options), undefined);
+  const failure = () => Promise.reject(new Error("Native codec timeout"));
+  await assert.rejects(bestJxlGroup(image, attempt, failure, options), /timeout/);
+  await assert.rejects(bestJxlGroup(image, failure, decode, options), /timeout/);
+  await assert.rejects(
+    bestJxlGroup(image, attempt, decode, { ...options, signal: AbortSignal.abort() }),
+    { name: "AbortError" },
+  );
+});
+test("strict JPEG XL ranking verifies and caches the winner across group boundaries", async (t) => {
+  // The pattern crosses the 1024-pixel boundary and has more than 2500 colors.
+  const width = 1080, height = 64;
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const tile = ((x >> 2) + (y >> 2) * 263) % 3000;
+      const color = Math.imul(tile, 0x89abcd);
+      const offset = (y * width + x) * 4;
+      data[offset] = color;
+      data[offset + 1] = color >>> 8;
+      data[offset + 2] = color >>> 16;
+      data[offset + 3] = 255;
+    }
+  }
+  const input = await original("png", { width, height, ...uint(8), data }, {
+    ...options,
+    maxPixels: width * height,
+    memoryBytes: 128 * 1024 * 1024,
+  });
+  const cache = await mkdtemp(join(tmpdir(), "rank-groups-"));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  const native = await nativeCodec("jxl");
+  const sizes = [];
+  const codec = {
+    ...native,
+    supportedPrecisions: [uint(8)],
+    async *encode(image, opts) {
+      for await (const bytes of native.encode(image, opts)) {
+        sizes.push(bytes.length);
+        yield bytes;
+      }
+    },
+  };
+  const config = {
+    cache,
+    codecs: [codec],
+    formats: ["jxl"],
+    includeOriginal: false,
+    effort: "exhaustive",
+    strict: true,
+  };
+  const results = await rank(input, config);
+  assert.deepEqual(results.warnings, []);
+  assert.equal(sizes.length, 6); // Five ordinary settings and the best verified group trial.
+  assert.equal(results[0].size, Math.min(...sizes));
+  assert.ok((await verify(input, results[0].data)).identical);
+  const [hit] = await rank(input, config);
+  assert.ok(hit.cached);
+  assert.deepEqual(hit.data, results[0].data);
+  assert.equal(sizes.length, 6);
 });

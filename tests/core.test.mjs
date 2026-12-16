@@ -130,6 +130,34 @@ test("reject silently lossy plugins, support alternatives and deterministic ties
     /verification/,
   );
 });
+test("a rejected stream does not skip later candidates or cache a partial search", async (t) => {
+  const cache = await temp(t);
+  const input = png(16, 16);
+  const codec = {
+    name: "x-stream",
+    version: "1",
+    extension: "stream",
+    mimeType: "image/stream",
+    isAvailable: () => Promise.resolve(true),
+    async *encode(image) {
+      this.image = image;
+      yield new Uint8Array(10);
+      yield new Uint8Array(1);
+      yield new Uint8Array(4);
+    },
+    decode(bytes) {
+      if (bytes.length === 1) throw new Error("Undecodable trial");
+      return Promise.resolve(this.image);
+    },
+  };
+  const options = { cache, codecs: [codec], formats: [codec.name], includeOriginal: false };
+  const result = await rank(input, options);
+  assert.equal(result[0].size, 4);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /Undecodable trial/);
+  assert.equal((await rank(input, options))[0].cached, false);
+  await assert.rejects(rank(input, { ...options, strict: true }), /Undecodable trial/);
+});
 test("cache survives renames and recovers from corruption", async (t) => {
   const cache = await temp(t), a = png();
   const options = { cache, formats: ["webp"], strict: true };
