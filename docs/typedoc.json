@@ -1,0 +1,37 @@
+{
+  "name": "RasterRank",
+  "entryPoints": [
+    "../src/index.ts",
+    "../src/codecs.ts",
+    "../src/html.ts",
+    "../src/astro.ts",
+    "../src/vite.ts"
+  ],
+  "tsconfig": "../tsconfig.json",
+  "out": "../site",
+  "readme": "../README.md",
+  "navigationLinks": {
+    "GitHub": "https://github.com/SmushyTaco/RasterRank"
+  },
+  "validation": {
+    "notExported": true,
+    "invalidLink": true,
+    "notDocumented": true
+  },
+  "requiredToBeDocumented": [
+    "Class",
+    "Interface",
+    "Enum",
+    "EnumMember",
+    "Variable",
+    "Function",
+    "TypeAlias",
+    "Property",
+    "Method",
+    "Accessor"
+  ],
+  "treatWarningsAsErrors": true,
+  "disableGit": true,
+  "sourceLinkTemplate": "https://github.com/SmushyTaco/RasterRank/blob/main/src/{path}#L{line}",
+  "githubPages": true
+}

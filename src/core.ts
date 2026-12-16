@@ -1,0 +1,278 @@
+/** Compare lossless encodings, verify every candidate and select output files.
+ * @packageDocumentation
+ */
+import { Buffer } from "node:buffer";
+import { basename, extname, resolve } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { nativeCodec } from "./codecs.js";
+import { cached, cacheFile, digest, remember } from "./cache.js";
+import { compare, detect, limits, readInput, sourcePixels } from "./pixels.js";
+import {
+  type CodecOptions,
+  type DecodedImage,
+  type FallbackOptions,
+  formats,
+  type ImageCodec,
+  type ImageFormat,
+  type ImageInput,
+  type Options,
+  type RankedImage,
+  type Ranking,
+} from "./types.js";
+
+/** Save identical output idempotently and never overwrite an existing different file.
+ * @param path - File path to inspect.
+ * @param bytes - Data to store or fingerprint.
+ * @returns Absolute output filename.
+ */
+export async function saveBytes(path: string, bytes: Uint8Array): Promise<string> {
+  const file = resolve(path);
+  await mkdir(resolve(file, ".."), { recursive: true });
+  try {
+    await writeFile(file, bytes, { flag: "wx" });
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code !== "EEXIST" || !(await readFile(file)).equals(bytes)
+    ) throw error;
+  }
+  return file;
+}
+/** Construct an immutable result with private storage for the verified data.
+ * @param name - Output basename.
+ * @param bytes - Data to store or fingerprint.
+ * @param originalSize - Input length in bytes.
+ * @param pixels - Unmodified source pixels.
+ * @param format - File format identifier.
+ * @param hit - Whether the cache supplied the result.
+ * @param codec - Encoder and decoder implementation.
+ * @returns A verified result with a save method.
+ */
+function entry(
+  name: string,
+  bytes: Uint8Array,
+  originalSize: number,
+  pixels: DecodedImage,
+  format: ImageFormat,
+  hit = false,
+  codec?: ImageCodec,
+): RankedImage {
+  const extension = codec?.extension ?? format;
+  const size = bytes.length;
+  const bytesSaved = originalSize - size;
+  return Object.freeze({
+    format,
+    extension,
+    mimeType: codec?.mimeType ?? "image/" + format,
+    size,
+    originalSize,
+    bytesSaved,
+    savingsPercentage: 100 * bytesSaved / originalSize,
+    width: pixels.width,
+    height: pixels.height,
+    isOriginal: !codec,
+    cached: hit,
+    /** Return independent copies so edits cannot corrupt future saves. */
+    get data() {
+      return new Uint8Array(bytes);
+    },
+    save: (directory: string) => saveBytes(resolve(directory, name + "." + extension), bytes),
+  });
+}
+/** Count a format once. The input wins equal sizes, then requested order breaks ties.
+ * @param entries - Valid per-format candidates.
+ * @param original - Unchanged source used as fallback.
+ * @param warnings - Diagnostics accumulated during encoding.
+ * @returns Immutable list with byte-based ordering.
+ */
+function ranking(entries: RankedImage[], original: RankedImage, warnings: string[]): Ranking {
+  const result = entries.sort((a, b) =>
+    a.size - b.size || Number(b.isOriginal) - Number(a.isOriginal)
+  );
+  return Object.freeze(
+    Object.assign(result, {
+      warnings: Object.freeze(warnings),
+      /** Resolve and trim the ordered list at the requested baseline.
+       * @param options - Optional last compatible format.
+       * @returns Cheapest entries first, ending with the requested baseline.
+       */
+      fallbacks(options: FallbackOptions = {}) {
+        const last = options.baseline ?? original.format;
+        const base = result.find((x) => x.format === last) ??
+          (last === original.format ? original : undefined);
+        if (!base) throw new Error("Missing fallback format " + last);
+        return Object.freeze([
+          ...result.filter((x) => x.size < base.size && x.format !== base.format),
+          base,
+        ]);
+      },
+    }),
+  );
+}
+/** Internal candidate data for one format. */
+interface Candidate {
+  /** Winning bytes for this format. */
+  bytes: Uint8Array;
+  /** Whether those bytes were recovered from the cache. */
+  hit: boolean;
+}
+/** Try one format, checking every trial against the unmodified input and retaining its smallest valid output.
+ * @param codec - Encoder and decoder implementation.
+ * @param pixels - Unmodified source pixels.
+ * @param o - Limits and behavior for this request.
+ * @param settings - Resolved resource limits.
+ * @param hash - SHA-256 of the source.
+ * @param warn - Receives recoverable failures.
+ * @returns Best valid encoding or undefined if none passed.
+ */
+async function compete(
+  codec: ImageCodec,
+  pixels: DecodedImage,
+  o: Options,
+  settings: CodecOptions,
+  hash: string,
+  warn: (s: string) => void,
+): Promise<Candidate | undefined> {
+  if (!/^[a-z0-9]+$/i.test(codec.extension) || !/^image\/[a-z0-9.+-]+$/i.test(codec.mimeType)) {
+    throw new Error("Unsafe codec metadata");
+  }
+  if (!await codec.isAvailable()) throw new Error("Codec unavailable");
+  const file = cacheFile(hash, codec, o);
+  const matches = async (bytes: Uint8Array): Promise<boolean> => {
+    if (!bytes.length) return false;
+    if (!codec.name.startsWith("x-") && detect(Buffer.from(bytes)) !== codec.name) return false;
+    const decoded = await codec.decode(new Uint8Array(bytes), settings);
+    return compare(pixels, decoded).identical;
+  };
+  if (o.cache) {
+    const candidate = await cached(file, settings.memoryBytes / 3);
+    if (candidate) {
+      try {
+        if (await matches(candidate)) return { bytes: candidate, hit: true };
+      } catch {
+        settings.signal?.throwIfAborted();
+      }
+    }
+  }
+  let best: Uint8Array | undefined;
+  let complete = true;
+  const protect = o.codecs?.includes(codec)
+    ? { ...pixels, data: new Uint8Array(pixels.data) }
+    : pixels;
+  const encoded = await codec.encode(protect, settings);
+  const candidates = encoded instanceof Uint8Array ? [encoded] : encoded;
+  for await (const raw of candidates) {
+    settings.signal?.throwIfAborted();
+    const bytes = new Uint8Array(raw);
+    if (!await matches(bytes)) {
+      complete = false;
+      warn(codec.name + ": verification failed");
+      continue;
+    }
+    if (!best || bytes.length < best.length) best = bytes;
+  }
+  if (!best) return;
+  if (o.cache && complete) {
+    try {
+      await remember(file, best);
+    } catch (error) {
+      warn("Cache write failed: " + String(error));
+    }
+  }
+  return { bytes: best, hit: false };
+}
+/** Rank one verified encoding per format in ascending byte order.
+ * @param input - Input file path or encoded image bytes.
+ * @param options - Settings for this operation.
+ * @returns The smallest verified entry for each requested format, ordered by byte length.
+ * @throws When input decoding fails or the requested resource limits are exceeded.
+ * @example
+ * ```ts
+ * import { rank } from "rasterrank";
+ * const results = await rank("icon.png", { effort: "high" });
+ * for (const image of results.fallbacks()) await image.save("public/images");
+ * ```
+ */
+export async function rank(input: ImageInput, options: Options = {}): Promise<Ranking> {
+  const settings = limits(options);
+  const bytes = await readInput(input, settings);
+  const format = detect(bytes);
+  const pixels = await sourcePixels(bytes, format, settings);
+  const name = typeof input === "string" ? basename(input, extname(input)) : "image";
+  const original = entry(name, bytes, bytes.length, pixels, format);
+  const results: RankedImage[] = options.includeOriginal === false ? [] : [original];
+  const warnings: string[] = [];
+  const warn = (message: string): void => {
+    if (options.strict) throw new Error(message);
+    warnings.push(message);
+    options.onWarning?.(message);
+  };
+  if (options.metadata === "preserve") {
+    if (!results.length) throw new Error("Metadata preservation requires the original");
+    return ranking(results, original, warnings);
+  }
+  const custom = new Map(options.codecs?.map((c) => [c.name, c]));
+  if (custom.size !== (options.codecs?.length ?? 0)) throw new Error("Duplicate custom codec");
+  const list = new Set<ImageFormat>(options.formats ?? [...formats, ...custom.keys()]);
+  const hash = digest(bytes);
+  for (const id of list) {
+    settings.signal?.throwIfAborted();
+    try {
+      const codec = custom.get(id) ??
+        (formats.find((f) => f === id)
+          ? await nativeCodec(id as typeof formats[number])
+          : undefined);
+      if (!codec || id === "jpeg") throw new Error("Unknown output format " + id);
+      const candidate = await compete(codec, pixels, options, settings, hash, warn);
+      if (!candidate) continue;
+      const result = entry(name, candidate.bytes, bytes.length, pixels, id, candidate.hit, codec);
+      const previous = results.findIndex((x) => x.format === id);
+      if (previous < 0) results.push(result);
+      else if (result.size < (results[previous]?.size ?? Infinity)) results[previous] = result;
+    } catch (error) {
+      settings.signal?.throwIfAborted();
+      warn(id + ": " + String(error));
+    }
+  }
+  if (!results.length) throw new Error("No verified output. " + warnings.join(" "));
+  return ranking(results, original, warnings);
+}
+/** Choose the smallest safe representation, always comparing against the original.
+ * @param input - Input file path or encoded image bytes.
+ * @param options - Settings for this operation.
+ * @returns The smallest verified image. The original wins ties.
+ * @throws When input decoding fails or the requested resource limits are exceeded.
+ * @example
+ * ```ts
+ * import { optimize } from "rasterrank";
+ * const best = await optimize("logo.png", { cache: true });
+ * console.log(best.format, best.size);
+ * await best.save("dist/images");
+ * ```
+ */
+export async function optimize(input: ImageInput, options: Options = {}): Promise<RankedImage> {
+  const results = await rank(input, { ...options, includeOriginal: true });
+  const best = results[0];
+  if (!best) throw new Error("No valid source");
+  return best;
+}
+/** Measure file sizes and elapsed wall time without changing the ranking criteria.
+ * @param input - Input file path or encoded image bytes.
+ * @param options - Settings for this operation.
+ * @returns Ranked candidates and elapsed time.
+ * @throws When input decoding fails or the requested resource limits are exceeded.
+ */
+export async function benchmark(
+  input: ImageInput,
+  options: Options = {},
+): Promise<BenchmarkResult> {
+  const start = performance.now();
+  const results = await rank(input, { ...options, cache: options.cache ?? false });
+  return { results, durationMs: performance.now() - start };
+}
+/** An individual benchmark with verified outputs. */
+export interface BenchmarkResult {
+  /** Ranked data, including cache flags. */
+  readonly results: Ranking;
+  /** Total elapsed time including decoding and verification. */
+  readonly durationMs: number;
+}

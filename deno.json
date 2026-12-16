@@ -1,0 +1,25 @@
+{
+  "nodeModulesDir": "manual",
+  "lock": false,
+  "tasks": {
+    "build": "npm run build",
+    "test": "npm test && npm run test:deno",
+    "docs": "npm run docs",
+    "lint": "npm run lint",
+    "check": "npm run check",
+    "benchmark": "npm run benchmark"
+  },
+  "fmt": {
+    "lineWidth": 100
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    "build",
+    "site",
+    "release",
+    ".tools",
+    ".deno-cache",
+    ".npm-cache"
+  ]
+}

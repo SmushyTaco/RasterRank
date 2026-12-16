@@ -1,0 +1,92 @@
+name: Test and package
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  ASTRO_TELEMETRY_DISABLED: '1'
+jobs:
+  platforms:
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+      baseline: ${{ steps.list.outputs.baseline }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - id: list
+        run: |
+          echo "targets=$(jq -c . scripts/platforms.json)" >> "$GITHUB_OUTPUT"
+          echo "baseline=$(jq -r '."builtin-baseline"' native/vcpkg.json)" >> "$GITHUB_OUTPUT"
+  test:
+    needs: platforms
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.platforms.outputs.targets) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.tools/packages
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.15.0
+          cache: npm
+      - uses: denoland/setup-deno@v2.0.5
+        with:
+          deno-version: v2.9.9
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ needs.platforms.outputs.baseline }}
+          path: .tools/vcpkg
+          persist-credentials: false
+      - uses: actions/cache@v6.1.0
+        with:
+          path: .tools/packages
+          key: codecs-${{ matrix.triplet }}-${{ hashFiles('native/vcpkg.json') }}
+      - name: Prepare native dependencies
+        shell: bash
+        run: mkdir -p .tools/packages
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\.tools\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+      - if: runner.os != 'Windows'
+        run: .tools/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+      - name: Build native helper
+        run: cmake -S native -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/.tools/vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+      - run: cmake --build build --config Release --parallel
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run check
+      - run: npm test
+      - run: npm run check:examples
+      - run: npm run test:deno
+      - run: npm run pack:native
+      - run: npm run pack:core
+      - run: npm run test:package
+      - if: matrix.triplet == 'x64-linux'
+        run: npm run benchmark
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-${{ matrix.triplet }}
+          path: release/rasterrank-${{ matrix.os }}-${{ matrix.arch }}-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+      - if: matrix.triplet == 'x64-linux'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: core
+          path: release/rasterrank-[0-9]*.tgz
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,87 @@
+{
+  "name": "rasterrank",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Rank verified lossless WebP, AVIF, JPEG XL and PNG encodings by file size.",
+  "license": "Apache-2.0",
+  "author": "Nikan Radan",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SmushyTaco/RasterRank.git"
+  },
+  "homepage": "https://smushytaco.github.io/RasterRank/",
+  "bugs": "https://github.com/SmushyTaco/RasterRank/issues",
+  "keywords": [
+    "lossless",
+    "image",
+    "optimization",
+    "webp",
+    "avif",
+    "jpeg-xl",
+    "astro",
+    "vite"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "bin": {
+    "rasterrank": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./codecs": {
+      "types": "./dist/codecs.d.ts",
+      "import": "./dist/codecs.js"
+    },
+    "./html": {
+      "types": "./dist/html.d.ts",
+      "import": "./dist/html.js"
+    },
+    "./astro": {
+      "types": "./dist/astro.d.ts",
+      "import": "./dist/astro.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js"
+    }
+  },
+  "scripts": {
+    "build:native": "cmake -S native -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release --parallel",
+    "build": "tsc -p tsconfig.json && node scripts/types.mjs",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "test:deno": "deno check tests/deno.ts && deno run -A tests/deno.ts",
+    "lint": "deno lint src tests examples scripts benchmarks docs/coverage.mjs",
+    "docs": "npm --prefix docs run build",
+    "benchmark": "node benchmarks/compare.mjs",
+    "prepack": "npm run build",
+    "pack:core": "npm run build && node scripts/pack.mjs core",
+    "pack:native": "node scripts/pack.mjs native",
+    "test:package": "node scripts/smoke.mjs",
+    "check:examples": "tsc -p examples"
+  },
+  "dependencies": {
+    "parse5": "8.1.1"
+  },
+  "devDependencies": {
+    "@tsconfig/strictest": "2.0.9",
+    "@types/node": "26.6.12",
+    "astro": "7.5.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

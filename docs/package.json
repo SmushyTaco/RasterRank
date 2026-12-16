@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "name": "rasterrank-docs",
+  "type": "module",
+  "scripts": {
+    "build": "node coverage.mjs && typedoc --options typedoc.json"
+  },
+  "devDependencies": {
+    "typedoc": "0.28.20",
+    "typescript": "6.0.3",
+    "@microsoft/tsdoc": "0.17.1"
+  }
+}
