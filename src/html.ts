@@ -4,6 +4,7 @@
 import { type DefaultTreeAdapterMap, parse } from "parse5";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { managed } from "./management.js";
 import { digest } from "./cache.js";
 import { excluded, inside, walk } from "./directory.js";
 import { rank, saveBytes } from "./core.js";
@@ -100,6 +101,14 @@ export async function optimizeHtml(
   directory: string,
   options: HtmlOptions = {},
 ): Promise<HtmlReport> {
+  return await managed(options, directory, async (o) => await rewrite(directory, o));
+}
+/** Rewrite documents and emit assets inside the complete build transaction.
+ * @param directory - Static directory.
+ * @param options - Resolved optimizer settings.
+ * @returns Completed build counts.
+ */
+async function rewrite(directory: string, options: HtmlOptions): Promise<HtmlReport> {
   const root = await realpath(directory);
   const base = (options.base ?? "/").replace(/\/*$/, "/");
   if (!base.startsWith("/") || base.startsWith("//") || base.includes("..")) {

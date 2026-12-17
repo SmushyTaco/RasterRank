@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { Buffer } from "node:buffer";
 import {
   benchmark,
-  clearCache,
+  createCache,
   formatReport,
   formats,
   getAvailableCodecs,
@@ -170,7 +170,7 @@ test("cache survives renames and recovers from corruption", async (t) => {
   await writeFile(join(folder, (await readdir(folder))[0]), "bad");
   assert.equal((await rank(file, options))[0].cached, false);
   assert.equal((await rank(file, { ...options, effort: "high" }))[0].cached, false);
-  await clearCache(cache);
+  await createCache({ directory: cache }).clear();
   assert.deepEqual(await readFile(file), a);
 });
 test("limits, malformed inputs and incomplete animation headers and cancellation", async () => {

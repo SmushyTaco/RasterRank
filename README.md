@@ -33,7 +33,7 @@ for (const item of candidates.fallbacks()) await item.save("public/variants");
 | `jpegRecompression` | true | Try reversible JPEG XL alongside pixel re-encoding for JPEGs |
 | `effort` | balanced | fast, balanced, high, maximum or exhaustive |
 | `metadata` | essential | Protect rendering metadata. Preserve keeps the whole input. Strip permits removal of ancillary metadata |
-| `cache` | false | true uses .rasterrank, or supply a directory |
+| `cache` | false | true uses .rasterrank, or pass a directory, options or a cache handle |
 | `strict` | false | Throw on operational errors and ordinary verification failures. Invalid optional JPEG XL group trials are discarded even in strict mode. |
 | `verify` | true | Always enforced. False is rejected |
 | `timeoutMs` | 60000 | Deadline per native invocation |
@@ -190,6 +190,80 @@ An APNG with a distinct fallback poster can be re-encoded as APNG. Other built-i
 - Unsupported cases include HDR gain maps, non-finite float samples, mixed integer/float channels, non-RGB profiles, multi-picture JPEGs, GIF plain-text rendering, AVIF with unspecified loop counts, and JPEG XL timecodes. An incompatible source raises `UnsupportedImageError` in the single-file API. Directory builds copy recognized unsupported inputs unchanged. HTML builds leave their markup intact. Corrupt files and resource-limit errors fail the operation. SVG files are never transcoded.
 - The native helper isolates codec work in subprocesses with byte pipes, size checks and cancellation. The memory setting is an estimate, not an OS memory sandbox. Use an isolated build environment for untrusted uploads.
 - For custom formats implement `ImageCodec` from `@rasterrank/core/codecs` using an `x-` name, a stable version, an encoder, an availability check and a decoder. Pass trusted implementations in `codecs`. An async generator can emit multiple trials. The built-in helper is required for source decoding.
+
+## Cache management
+
+Enable caching with `cache: true`, a working directory path, a cache options object or a handle from `createCache()`. The working cache lives under `<directory>/rasterrank-v1/`. Version 1.0.2 can reuse 1.0.1 entries when the codec versions, input and encoding plan match. Each hit still has to reproduce the original pixels, color information and playback.
+
+### Precompute images for a static site
+
+```ts
+import rasterRank from "@rasterrank/core/astro";
+
+const images = rasterRank({
+  effort: "exhaustive",
+  output: "compatible",
+  cache: {
+    directory: ".rasterrank",
+    seedDirectory: "rasterrank-cache",
+    updateSeed: true,
+    project: "portfolio",
+  },
+});
+```
+
+Add `images` to the Astro integrations list. The same cache options work with Vite, HTML optimization and directory builds. Keep both directories outside the published output. Ignore the working directory in Git. After a local build, commit the flat seed directory's `*.bin` files and `rasterrank-usage.json`, including deletions. Mark the binary files as binary in Git. Keep the usage index with the seeds so a fresh checkout knows which entries can be retired.
+
+The working cache is checked first. A matching seed is read only when needed and promoted to the working cache after verification. If neither copy passes, RasterRank runs the encoder. Set `updateSeed: true` to refresh the seed after a successful complete run. By default seeds are read-only. For read-only CI checkouts, omit `updateSeed` and restore the working cache separately if desired.
+
+### Cleanup policies
+
+| `cleanup` | Behavior after a complete run |
+| --- | --- |
+| `"unused"` (default) | Remove this project's previously used entries that the new run no longer needs. |
+| `"expired"` | Retain the current set and expire retired entries older than `maxAgeMs` since writing. The default is 30 days. |
+| `false` | Record usage and defer cleanup until an explicit prune. |
+
+Directory builds, HTML builds and explicit sessions track **all** verified codec winners, even when a smaller fallback hides one from the output. A successful run with no eligible images retires the project's previous set. A failed, cancelled or warned search skips cleanup. Directory dry runs and standalone `rank()`, `optimize()` and `benchmark()` calls can warm a cache without pruning it. For partial builds use a separate project name or disable automatic cleanup.
+
+Project identities default to the input or static output path relative to each cache. Explicit sessions use the working directory as their root. Give independent pipelines sharing the same root distinct, stable `project` names. Shared entries remain protected while another project references them. Untracked files from older releases or single calls have no ownership history. Unused cleanup leaves those entries alone until a session adopts them. To remove old untracked entries, preview a cache-wide age prune.
+
+### Public API
+
+```ts
+import { rank } from "@rasterrank/core";
+import { createCache } from "@rasterrank/core/cache";
+
+const cache = createCache({ directory: ".rasterrank", project: "gallery" });
+await cache.session(async (session) => {
+  for (const image of ["banner.png", "logo.png"]) {
+    await rank(image, { cache: session, effort: "high" });
+  }
+});
+console.log(await cache.stats());
+console.log(await cache.verify());
+console.log(await cache.prune({ dryRun: true }));
+```
+
+Pass the session token to every ranking and await all work before returning. A session represents the entire desired set. To add just one entry, pass the cache handle directly instead. The working cache uses atomic replacements and short directory locks for writes and cleanup. Overlapping commits for the same project retain both sets until another complete run.
+
+- `stats()` reports the working cache's entry count and bytes, including checksum headers. `verify()` also lists checksum failures. Only an actual ranking compares decoded pixels against the original.
+- `prune({ policy: "unused", dryRun: true })` previews deferred cleanup. `prune({ policy: "expired", maxAgeMs })` applies a write-age threshold. A manual age prune without a project applies to the entire working cache, including active entries.
+- `import(directory)` copies intact seed entries. `export(directory)` copies intact active entries, or all intact entries before any usage history exists. Both default to the configured seed directory and leave unrelated destination files alone.
+- `clear()` removes all managed entries and usage records in the working cache across projects. It leaves the separate seed directory intact.
+
+```sh
+npx @rasterrank/core cache stats
+npx @rasterrank/core cache verify
+npx @rasterrank/core cache prune --dry-run
+npx @rasterrank/core cache prune
+npx @rasterrank/core cache prune --cleanup expired --max-age-ms 2592000000 --dry-run
+npx @rasterrank/core cache import --seed rasterrank-cache
+npx @rasterrank/core cache export --seed rasterrank-cache
+npx @rasterrank/core cache clear
+```
+
+Cache commands accept `--cache <directory>` and print JSON. Verification exits with a nonzero status on corruption. Directory commands accept `--cleanup unused|expired|false`, `--max-age-ms`, `--project`, `--seed` and `--update-seed`. Use `--cache` or `--seed` to enable caching.
 
 ## Directory and CLI
 

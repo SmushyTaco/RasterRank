@@ -1,6 +1,7 @@
 /** Shared input, codec, ranking and reporting contracts.
  * @packageDocumentation
  */
+import type { CacheOptions } from "./public-cache.js";
 /** Native lossless output formats in tie-breaking order. */
 export const formats: readonly ["webp", "avif", "jxl", "png"] = [
   "webp",
@@ -138,9 +139,10 @@ export interface Options {
   /** Include the input in rankings. Optimization always retains the original on a tie. */
   readonly includeOriginal?: boolean;
   /** Cache verified winners of completed searches, including those with rejected
-   * JPEG XL group trials. Set a directory or true for .rasterrank.
+   * JPEG XL group trials. Use true for .rasterrank, a path, or managed cache options.
+   * Caching is opt-in. Complete builds default to unused-entry cleanup.
    */
-  readonly cache?: boolean | string;
+  readonly cache?: boolean | string | CacheOptions;
   /** Keep rendering information, require the original file, or drop ancillary metadata. */
   readonly metadata?: "essential" | "preserve" | "strip";
   /** Verification is mandatory. This option only accepts true. */

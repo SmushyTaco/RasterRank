@@ -2,6 +2,7 @@
   "name": "RasterRank",
   "entryPoints": [
     "../src/index.ts",
+    "../src/public-cache.ts",
     "../src/codecs.ts",
     "../src/html.ts",
     "../src/astro.ts",

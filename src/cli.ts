@@ -8,7 +8,8 @@ import { saveBytes } from "./core.js";
 import { recompressJpeg, reconstructJpeg } from "./jpeg.js";
 import { parseArgs } from "node:util";
 import {
-  clearCache,
+  type CacheOptions,
+  createCache,
   type DirectoryOptions,
   type Effort,
   formatReport,
@@ -25,7 +26,8 @@ const help = `RasterRank • pixel-verified lossless image ranking
   rasterrank recompress-jpeg <photo.jpg> [--output directory]
   rasterrank reconstruct-jpeg <photo.jxl> [--output directory]
   rasterrank doctor
-  rasterrank cache clear [--cache directory]
+  rasterrank cache <stats|verify|clear|prune> [--cache directory] [--dry-run]
+  rasterrank cache <import|export> --seed <directory> [--cache directory]
 
 --output <directory>     Default: ./rasterrank-output
 --mode smallest|compatible|all
@@ -33,6 +35,11 @@ const help = `RasterRank • pixel-verified lossless image ranking
 --baseline png|apng|gif|jpeg|webp|avif|jxl
 --effort fast|balanced|high|maximum|exhaustive
 --cache <directory>     Opt into persistent caching
+--cleanup unused|expired|false   Complete build policy (default unused)
+--max-age-ms <ms>       Expiration age since write (default 30 days)
+--project <name>        Stable owner in a shared cache
+--seed <directory>      Portable cache (read-only unless updated)
+--update-seed           Refresh seed on a successful directory build
 --concurrency <jobs>    Directory workers (auto by default)
 --memory <MiB>          Estimated memory budget
 --timeout <ms>          Deadline per codec invocation
@@ -115,6 +122,11 @@ async function main(): Promise<void> {
       baseline: { type: "string" },
       report: { type: "string" },
       cache: { type: "string" },
+      cleanup: { type: "string" },
+      "max-age-ms": { type: "string" },
+      project: { type: "string" },
+      seed: { type: "string" },
+      "update-seed": { type: "boolean" },
       memory: { type: "string" },
       concurrency: { type: "string" },
       metadata: { type: "string" },
@@ -136,8 +148,47 @@ async function main(): Promise<void> {
     if (info.some((i) => !i.version)) process.exitCode = 1;
     return;
   }
-  if (command === "cache" && input === "clear") {
-    await clearCache(v.cache);
+  const policy = choice(v.cleanup ?? "unused", ["unused", "expired", "false"] as const);
+  const cache: CacheOptions = {
+    cleanup: policy === "false" ? false : policy,
+    ...(v.cache !== undefined ? { directory: v.cache } : {}),
+    ...(v.seed !== undefined ? { seedDirectory: v.seed } : {}),
+    ...(v.project !== undefined ? { project: v.project } : {}),
+    ...(v["max-age-ms"] !== undefined ? { maxAgeMs: Number(v["max-age-ms"]) } : {}),
+    updateSeed: v["update-seed"] ?? false,
+  };
+  if (command === "cache") {
+    if (extra || !input) throw new Error(help);
+    const handle = createCache(cache);
+    const dryRun = v["dry-run"] ?? false;
+    if (dryRun && (input === "import" || input === "export")) {
+      throw new Error("Dry run is only available for pruning and clearing");
+    }
+    let result;
+    switch (input) {
+      case "stats":
+        result = await handle.stats();
+        break;
+      case "verify":
+        result = await handle.verify();
+        if (result.invalid.length) process.exitCode = 1;
+        break;
+      case "prune":
+        result = await handle.prune({ dryRun });
+        break;
+      case "clear":
+        result = dryRun ? await handle.stats() : await handle.clear();
+        break;
+      case "import":
+        result = await handle.import();
+        break;
+      case "export":
+        result = await handle.export();
+        break;
+      default:
+        throw new Error(help);
+    }
+    console.log(JSON.stringify({ ...result, dryRun }, null, 2));
     return;
   }
   if (
@@ -171,7 +222,7 @@ async function main(): Promise<void> {
     metadata: choice(v.metadata ?? "essential", ["essential", "strip", "preserve"]),
     jpegRecompression: !v["no-jpeg-recompression"],
     strict: v.strict ?? false,
-    cache: v.cache ?? false,
+    cache: v.cache !== undefined || v.seed !== undefined || v["update-seed"] ? cache : false,
     exclude: v.exclude ?? [],
     concurrency: v.concurrency ? Number(v.concurrency) : "auto",
     memoryLimitMB: Number(v.memory ?? 512),

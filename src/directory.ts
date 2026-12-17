@@ -1,6 +1,7 @@
 /** Process directory trees with bounded concurrency and generate size reports.
  * @packageDocumentation
  */
+import { managed } from "./management.js";
 import { availableParallelism } from "node:os";
 import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -208,7 +209,8 @@ async function processDirectory(
  * @returns Per-file winners and aggregate sizes.
  */
 export async function optimizeDirectory(options: DirectoryOptions): Promise<Report> {
-  return await processDirectory(options, options.outputMode ?? "smallest");
+  const task = (o: DirectoryOptions) => processDirectory(o, o.outputMode ?? "smallest");
+  return options.dryRun ? await task(options) : await managed(options, options.input, task);
 }
 /** Compare all formats for a directory and retain every result unless dryRun is true.
  * @param options - Settings for this operation.
@@ -221,7 +223,8 @@ export async function optimizeDirectory(options: DirectoryOptions): Promise<Repo
  * ```
  */
 export async function rankDirectory(options: DirectoryOptions): Promise<Report> {
-  return await processDirectory(options, options.outputMode ?? "all");
+  const task = (o: DirectoryOptions) => processDirectory(o, o.outputMode ?? "all");
+  return options.dryRun ? await task(options) : await managed(options, options.input, task);
 }
 /** Format a batch report as JSON, terminal text or GitHub-flavored Markdown.
  * @param report - Completed directory measurements.

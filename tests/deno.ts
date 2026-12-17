@@ -3,6 +3,7 @@
  */
 // @deno-types="../dist/index.d.ts"
 import {
+  createCache,
   nativeCodec,
   rank,
   recompressJpeg,
@@ -61,3 +62,16 @@ if (original.length !== restored.length || original.some((v, i) => v !== restore
   throw new Error("JPEG recovery failed");
 }
 console.log("Deno verified " + ranked.map((r) => r.format).join(", "));
+/** Temporary workspace for exercising the managed public API in Deno. */
+const cacheRoot = await Deno.makeTempDir();
+try {
+  const cache = createCache({ directory: cacheRoot });
+  await cache.session(async (token) => {
+    await rank(input, { cache: token, formats: ["webp"], strict: true, effort: "fast" });
+  });
+  if ((await cache.verify()).entries !== 1) throw new Error("Missing Deno cache entry");
+  await cache.session(async () => {});
+  if ((await cache.stats()).entries !== 0) throw new Error("Deno cache cleanup failed");
+} finally {
+  await Deno.remove(cacheRoot, { recursive: true });
+}

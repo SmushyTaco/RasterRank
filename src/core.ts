@@ -16,7 +16,8 @@ import { basename, extname, resolve } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { recompressJpeg, reconstructJpeg } from "./jpeg.js";
 import { nativeCodec } from "./codecs.js";
-import { cached, cacheFile, digest, remember } from "./cache.js";
+import { cached, cacheFile, digest } from "./cache.js";
+import { incomplete, lookups, storeCandidate, used, validateCache } from "./management.js";
 import { detect, limits, readInput, sourcePixels } from "./pixels.js";
 import {
   type CodecOptions,
@@ -176,8 +177,9 @@ async function compete(
     return compare(pixels, decoded).identical ? precision(decoded) : undefined;
   };
   if (o.cache) {
-    const candidate = await cached(file, settings.memoryBytes / 3);
-    if (candidate) {
+    for (const path of await lookups(o.cache, file)) {
+      const candidate = await cached(path, settings.memoryBytes / 3);
+      if (!candidate) continue;
       try {
         const spec = await matches(candidate);
         if (spec) {
@@ -189,6 +191,8 @@ async function compete(
               settings.signal?.throwIfAborted();
             }
           }
+          if (path !== file) await storeCandidate(file, candidate);
+          used(o.cache, file);
           return { bytes: candidate, hit: true, reversible, spec };
         }
       } catch {
@@ -267,7 +271,8 @@ async function compete(
   if (!best) return;
   if (o.cache && complete) {
     try {
-      await remember(file, best);
+      await storeCandidate(file, best);
+      used(o.cache, file);
     } catch (error) {
       warn("Cache write failed: " + String(error));
     }
@@ -287,6 +292,22 @@ async function compete(
  * ```
  */
 export async function rank(input: ImageInput, options: Options = {}): Promise<Ranking> {
+  try {
+    validateCache(options.cache);
+    const result = await rankInput(input, options);
+    if (result.warnings.length) incomplete(options.cache);
+    return result;
+  } catch (error) {
+    incomplete(options.cache);
+    throw error;
+  }
+}
+/** Run one ranking, independently of any containing cache session.
+ * @param input - Original bytes or file.
+ * @param options - Ranking settings.
+ * @returns Verified candidates.
+ */
+async function rankInput(input: ImageInput, options: Options): Promise<Ranking> {
   const settings = limits(options);
   const bytes = await readInput(input, settings);
   const format = detect(bytes);

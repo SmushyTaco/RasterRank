@@ -3,11 +3,12 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { ImageCodec, Options, SamplePrecision } from "./types.js";
 
 /** Cache schema includes the search schedule and native bridge revision. */
+// Keep the 1.0.1 encoding revision while the search and native bridge are unchanged.
 const version = "rasterrank-1.0.1-v2";
 /** Compute a portable content signature.
  * @param bytes - Data to store or fingerprint.
@@ -21,7 +22,8 @@ export function digest(bytes: Uint8Array | string): string {
  * @returns Absolute directory reserved for cached candidates.
  */
 export function cacheDir(cache: Options["cache"]): string {
-  return resolve(typeof cache === "string" ? cache : ".rasterrank", "rasterrank-v1");
+  const directory = typeof cache === "object" ? cache.directory : cache;
+  return resolve(typeof directory === "string" ? directory : ".rasterrank", "rasterrank-v1");
 }
 /** Construct a key independent of the source path or other requested formats.
  * @param hash - SHA-256 of the source.
@@ -59,10 +61,11 @@ export function cacheFile(
  */
 export async function cached(file: string, limit: number): Promise<Buffer | undefined> {
   try {
-    if ((await stat(file)).size > limit + 64) return;
+    const info = await lstat(file);
+    if (!info.isFile() || info.size <= 64 || info.size > limit + 64) return;
     const bytes = await readFile(file);
     const payload = bytes.subarray(64);
-    return digest(payload) === bytes.toString("ascii", 0, 64) ? payload : undefined;
+    return digest(payload) === bytes.toString("latin1", 0, 64) ? payload : undefined;
   } catch {
     return undefined;
   }
@@ -72,18 +75,19 @@ export async function cached(file: string, limit: number): Promise<Buffer | unde
  * @param bytes - Data to store or fingerprint.
  */
 export async function remember(file: string, bytes: Uint8Array): Promise<void> {
+  await atomicWrite(file, Buffer.concat([Buffer.from(digest(bytes)), bytes]));
+}
+/** Atomically replace a cache file or its usage index.
+ * @param file - Destination file.
+ * @param data - Complete serialized contents.
+ */
+export async function atomicWrite(file: string, data: Uint8Array | string): Promise<void> {
   const temporary = file + "." + randomUUID() + ".tmp";
   await mkdir(resolve(file, ".."), { recursive: true });
   try {
-    await writeFile(temporary, Buffer.concat([Buffer.from(digest(bytes)), bytes]), { flag: "wx" });
+    await writeFile(temporary, data, { flag: "wx" });
     await rename(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }
-}
-/** Clear only RasterRank's versioned cache subdirectory.
- * @param directory - Cache parent, defaulting to .rasterrank.
- */
-export async function clearCache(directory?: string): Promise<void> {
-  await rm(cacheDir(directory), { recursive: true, force: true });
 }

@@ -52,6 +52,11 @@ try {
     "-e",
     `import {rank, recompressJpeg,reconstructJpeg} from '@rasterrank/core';
   import {readFileSync} from "node:fs";
+  import {createCache} from '@rasterrank/core/cache';
+  const cache=createCache({directory:'package-test-cache'});
+  await cache.session(token=>rank('test.png',{cache:token,formats:['webp'],strict:true}));
+  if((await cache.verify()).entries!==1)throw new Error('Cache export failed');
+  await cache.clear();
   const high=await rank("ref-12.jpg",{strict:true,effort:"fast",includeOriginal:false});
   if(high.length!==3 || high.some(x=>x.bitDepth!==12))throw new Error("High-depth package verification failed");
   const jpeg=readFileSync("reference.jpg");

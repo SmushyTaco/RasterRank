@@ -1,7 +1,7 @@
 {
   "name": "@rasterrank/core",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Rank verified lossless WebP, AVIF, JPEG XL and PNG encodings by file size.",
   "license": "Apache-2.0",
   "author": "Nikan Radan",
@@ -38,6 +38,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./cache": {
+      "types": "./dist/public-cache.d.ts",
+      "import": "./dist/public-cache.js"
     },
     "./codecs": {
       "types": "./dist/codecs.d.ts",
